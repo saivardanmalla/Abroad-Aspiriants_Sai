@@ -1,0 +1,64 @@
+# Project Progress
+
+## Deliverables Checklist
+- [x] Abroad Aspirants Rebranding (Logo, Typography, Colors)
+- [x] University Database & Eligibility Receipt Logo Integration
+- [x] German-Specific Details Form in Add Student (Dropdowns for Blocked Account, Enrollment, Dorm; removed Uni-Assist document upload)
+- [x] Overall Document Submission Status in Student Profile Overview (Precedence rules, progress bar, counts, [View Documents] button)
+- [x] Document Status Badge & Required Count in Profile Header Cards
+- [x] Germany-Specific Status Card prominently displayed in Overview directly below Document Submission Status
+- [x] Fully Functional, Editable, Persistent Status Controls (Blocked Account, Enrollment Status, Student Dorm Status)
+- [x] Quick Access [Germany Status] Dialog from Profile Header and Actions Dropdown
+- [x] Immediate Saving with Loading Spinner and Success/Error Feedback Toasts
+- [x] Full State Persistence Across Browser Reloads (`localStorage` & Zustand store)
+- [x] Field Independence (Changing one status control does not alter the other two)
+- [x] Role Authorization & Permissions (`admin`, `employee`)
+- [x] Comprehensive Student Activity Audit Trail (Actor, Field, Previous Value, New Value, Timestamp)
+- [x] Country-Specific Handling (Prominent controls for Germany; graceful "Not applicable" notice for non-Germany students)
+- [x] Download All Documents as ZIP (`${Student_Name}_${Student_ID}_Documents.zip` with category folders and `Document_Manifest.txt`)
+- [x] End-to-end Automated Playwright Verification Suite (`scripts/verify-germany-status-controls.mjs`: 100% passed)
+- [x] Overall Document Receipt Status Card in Student Profile → Documents tab (Directly above completion summary)
+- [x] Editable Receipt Dropdown with exact options (`Not Received`, `Partially Received`, `Completely Received`)
+- [x] Semantic Receipt Badges (Gray for Not Received, Amber for Partially Received, Green for Completely Received)
+- [x] Interactive Save Status Button (Disabled when unchanged, loading spinner, success toast, error handling)
+- [x] Strict separation of Employee Document Receipt Status from individual document review states
+- [x] Full state persistence across page reloads (`documentReceiptStatus` on Student record)
+- [x] Activity Audit Trail logging for Overall Document Receipt Status changes (Staff name, previous, new, timestamp)
+- [x] New "Document Status" column in Students List (`/employee/students` and `/admin/students`)
+- [x] Document Status Cell displays semantic badge and secondary required count (`X / Y documents`)
+- [x] Clickable Document Status Cell with direct deep-link navigation to Student Profile → Documents tab
+- [x] Document Status Dropdown Filter in Students List with All Document Statuses option
+- [x] Dynamic CSV Export includes `documentStatus` and `documentCount`
+- [x] Column Settings visibility integration for Document Status
+- [x] Dedicated Playwright E2E Suite (`scripts/verify-document-receipt-workflow.mjs`: 100% passed)
+- [x] System default colour configured to white (Light theme default in store, pure white background `#ffffff`, system theme defaults to white, meta theme-color `#ffffff`)
+- [x] Admin Intake Management and B2B Consultancy settings
+- [x] Student Location Cascading dropdowns (State -> District -> Village/City) and 3 Recovery Numbers
+- [x] Add Student enhancements: Referred By, Master's details, Master's CGPA, Dual English tests, and 3 Recovery Gmails
+- [x] German-Specific Details: APS Applied By dropdown (`Student`, `By Employee`) in Add Student, Edit Student, Review, and Student Profile
+- [x] Application Section: University Type dropdown (`Public University`, `Private University`) in Add/Edit Student form, Student Profile Overview, and per-application editing in Applications tab
+- [x] Student Profile: Dedicated Update Payment Button (Header, Overview, Payments Tab, Global Payments page)
+- [x] Update Payment Modal: Real-time Financial Summary strip (Total Fees, Total Previously Paid, Current Due Before Payment, Payment Status)
+- [x] Update Payment Modal: Live Remaining Due calculation card with color-coded balance, overpayment alert, and full settlement notice
+- [x] Non-overwriting date-wise Payment History table with payment methods, references, notes, and receipt upload/downloads
+- [x] Payment Success View with receipt breakdown and quick actions
+- [x] Synchronized calculation and reconciliation preventing double-counting of initial payments
+- [x] Personal Section: Bachelor's and Master's details segregated into two distinct groups (`Bachelor's Branch`, `Bachelor's College`, `Master's Branch`, `Master's College`) with persistence and backward compatibility
+- [x] Account Section: Up to three Gmail addresses with dynamic add/remove, single password, all 3 recovery Gmails optional, Recovery Number 1 required
+- [x] Payment Section: Single source of truth math formulas, overpayment guard ($\le \text{Current Due}$), ₹0 balance check, and double-submit prevention
+- [x] Leads Section: Location filter using Indian states exclusively (`INDIA_LOCATION_DATA.states`) across Table and Pipeline views, with State column and New Lead dialog integration
+- [x] Documents Section: Exact 26 Master Document Categories checklist in order, stable IDs, optional flags, and Passport Main & Address page instructions
+- [x] Academic Section: DMAT Status dropdown (`Had Score`, `Slot Booked`, `Planning to Book Slot`) and conditional required DMAT Score
+- [x] Full Test & Build Suite: 43/43 unit tests passed across 7 test suites, 0 TypeScript errors, 0 Build errors
+- [x] Verified in Playwright E2E and pushed to GitHub `origin/main`
+- [x] Student Intake Status: Dropdown in Add/Edit Student form (`Current Intake Student` vs `Deferred Student`, default: `Current Intake Student`)
+- [x] Conditional Deferral Fields: `Deferred From Intake` (mandatory), `Next Preferred Intake` (mandatory, validated `!== Deferred From Intake`), `Deferral Date` (mandatory), and `Deferral Reason` (optional)
+- [x] Intake History & Transition Integrity: `originalIntake` preserved immutably, chronological `deferralHistory: DeferralEvent[]` log, zero data loss upon deferral/reactivation
+- [x] Student Profile: Dedicated "Student Intake Information" card in Overview tab with status badges, intake details, action buttons, and deferral history table
+- [x] Deferral & Reactivation Modals: `DeferStudentDialog` and `ReactivateStudentDialog` with confirmed new intake selection
+- [x] Students List Filter & Table: "Student Intake Status" filter (`All Students`, `Current Intake Students`, `Deferred Students`), amber `Deferred` pill badge, and CSV export with deferral columns
+- [x] Application Process Types: `Complete Process`, `Admission Process Only`, `Visa Process Only`, and `Legacy / Unspecified`
+- [x] Workflow Scope Model: Non-punitive "Not Included" status handling (Admission: Applicable/Not Included, Visa: Applicable/Not Included)
+- [x] Application UI Integration: Add/Edit Application modal with explanatory copy and live scope preview, Applications table column with inline select, filter dropdown, and CSV export
+- [x] Student Profile Applications Tab: Per-application process type selection and workflow scope badges
+- [x] Full Verification: 59/59 automated unit tests passed, 0 TypeScript errors, production build passed, browser smoke passed, Playwright E2E 100% passed with screenshots saved
