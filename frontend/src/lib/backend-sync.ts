@@ -1,0 +1,178 @@
+import { apiRequest } from "@/lib/api-client";
+import type { Student } from "@/lib/types";
+
+interface BackendStudentRow {
+  id: string;
+  student_code: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  phone: string;
+  intake: string;
+  intake_status?: string;
+  original_intake?: string | null;
+  deferred_from_intake?: string | null;
+  next_preferred_intake?: string | null;
+  deferral_date?: string | null;
+  deferral_reason?: string | null;
+  visa_status?: string | null;
+  notes?: string | null;
+  extra_metadata?: Record<string, unknown> | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function isBrowser(): boolean {
+  return typeof window !== "undefined";
+}
+
+function splitName(fullName: string): { first_name: string; last_name: string } {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { first_name: "Student", last_name: "-" };
+  if (parts.length === 1) return { first_name: parts[0]!, last_name: "-" };
+  return { first_name: parts[0]!, last_name: parts.slice(1).join(" ") };
+}
+
+function toSafeMetadata(student: Student): Record<string, unknown> {
+  const {
+    uniAssistFiles,
+    gmailPassword: _gp,
+    apsPassword: _ap,
+    uniAssistPassword: _up,
+    ...rest
+  } = student;
+  return {
+    ...rest,
+    uiId: student.id,
+    uniAssistFiles: uniAssistFiles?.map((f) => ({
+      id: f.id,
+      name: f.name,
+      mime: f.mime,
+      size: f.size,
+    })),
+  };
+}
+
+function rowToStudent(row: BackendStudentRow): Student {
+  const meta = (row.extra_metadata ?? {}) as Partial<Student> & { uiId?: string };
+  const fullName = `${row.first_name} ${row.last_name === "-" ? "" : row.last_name}`.trim();
+  const now = new Date().toISOString();
+  return {
+    country: "USA",
+    branch: "CSE",
+    college: "",
+    employeeId: "EMP_001",
+    status: "Added newly",
+    paymentStatus: "Pending",
+    phone2: "",
+    cgpa: 0,
+    germanLanguage: "None",
+    gmailId: "",
+    gmailPassword: "",
+    recoveryNumber: "",
+    device: "",
+    twoStep: false,
+    totalFee: 0,
+    paidAmount: 0,
+    discount: 0,
+    leadType: "Direct",
+    avatarHue: 215,
+    ...meta,
+    id: meta.uiId || row.student_code,
+    backendId: row.id,
+    name: meta.name || fullName || row.student_code,
+    email: row.email || meta.email || "",
+    phone1: row.phone || meta.phone1 || "",
+    intake: row.intake || meta.intake || "Oct 2026",
+    intakeStatus:
+      (row.intake_status as Student["intakeStatus"]) ||
+      meta.intakeStatus ||
+      "Current Intake Student",
+    originalIntake: row.original_intake || meta.originalIntake || row.intake,
+    deferredFromIntake: row.deferred_from_intake || meta.deferredFromIntake,
+    nextPreferredIntake: row.next_preferred_intake || meta.nextPreferredIntake,
+    deferralDate: row.deferral_date || meta.deferralDate,
+    deferralReason: row.deferral_reason || meta.deferralReason,
+    notes: row.notes ?? meta.notes ?? "",
+    createdAt: row.created_at || meta.createdAt || now,
+    updatedAt: row.updated_at || meta.updatedAt || now,
+  };
+}
+
+export async function fetchBackendStudents(): Promise<Student[]> {
+  if (!isBrowser()) return [];
+  try {
+    const data = await apiRequest<{ items?: BackendStudentRow[] }>("/students?limit=200");
+    return (data.items ?? []).map(rowToStudent);
+  } catch {
+    return [];
+  }
+}
+
+export function syncCreateStudent(student: Student, onCreated: (backendId: string) => void): void {
+  if (!isBrowser() || !student.email.trim()) return;
+  const { first_name, last_name } = splitName(student.name);
+  const phone = student.phone1.trim().length >= 5 ? student.phone1.trim() : "0000000000";
+  void apiRequest<BackendStudentRow>("/students", {
+    method: "POST",
+    body: JSON.stringify({
+      first_name,
+      last_name,
+      email: student.email.trim(),
+      phone,
+      intake: student.intake,
+      notes: student.notes,
+      extra_metadata: toSafeMetadata(student),
+    }),
+  })
+    .then((created) => {
+      if (created?.id) onCreated(created.id);
+    })
+    .catch(() => undefined);
+}
+
+export function syncUpdateStudent(student: Student | undefined): void {
+  if (!isBrowser() || !student?.backendId) return;
+  const { first_name, last_name } = splitName(student.name);
+  const phone = student.phone1.trim().length >= 5 ? student.phone1.trim() : undefined;
+  void apiRequest(`/students/${student.backendId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      first_name,
+      last_name,
+      ...(student.email.trim() ? { email: student.email.trim() } : {}),
+      ...(phone ? { phone } : {}),
+      intake: student.intake,
+      intake_status: student.intakeStatus,
+      visa_status: student.status,
+      notes: student.notes ?? null,
+      extra_metadata: toSafeMetadata(student),
+    }),
+  }).catch(() => undefined);
+}
+
+export function syncDeferStudent(
+  student: Student | undefined,
+  input: {
+    nextPreferredIntake: string;
+    deferralDate: string;
+    deferralReason?: string;
+  },
+): void {
+  if (!isBrowser() || !student?.backendId) return;
+  void apiRequest(`/students/${student.backendId}/defer`, {
+    method: "POST",
+    body: JSON.stringify({
+      next_preferred_intake: input.nextPreferredIntake,
+      deferral_date: input.deferralDate,
+      deferral_reason: input.deferralReason,
+    }),
+  }).catch(() => undefined);
+}
+
+export function syncArchiveStudent(backendId: string | undefined): void {
+  if (!isBrowser() || !backendId) return;
+  void apiRequest(`/students/${backendId}`, {
+    method: "DELETE",
+  }).catch(() => undefined);
+}

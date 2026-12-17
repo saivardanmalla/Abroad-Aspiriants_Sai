@@ -1,0 +1,9 @@
+export { applicationsRouter } from "../routes/applications.routes.js";
+export { documentsRouter } from "../routes/documents.routes.js";
+export { paymentsRouter } from "../routes/payments.routes.js";
+export { leadsRouter } from "../routes/leads.routes.js";
+export { universitiesRouter } from "../routes/universities.routes.js";
+export { employeesRouter } from "../routes/employees.routes.js";
+export { visaRouter } from "../routes/visa.routes.js";
+export { analyticsRouter } from "../routes/analytics.routes.js";
+export { healthRouter } from "../routes/health.routes.js";
