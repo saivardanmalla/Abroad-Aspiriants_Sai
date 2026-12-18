@@ -40,7 +40,7 @@ services:
     name: abroad-aspirants-frontend
     runtime: node
     plan: free
-    buildCommand: pnpm install --frozen-lockfile && npm run build
+    buildCommand: pnpm install --frozen-lockfile && npx vite build
     startCommand: npx vite preview --host 0.0.0.0 --port $PORT
     envVars:
       - key: NODE_ENV
