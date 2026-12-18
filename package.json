@@ -9,10 +9,10 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env scripts/start-all.mjs",
     "dev": "node --env-file-if-exists=.env scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080",
-    "backend:dev": "npm --prefix backend run dev",
-    "backend:start": "npm --prefix backend start",
+    "backend:dev": "npm --prefix packages/shared run build && npm --prefix backend run dev",
+    "backend:start": "npm --prefix packages/shared run build && npm --prefix backend start",
     "backend:build": "npm --prefix packages/shared run build && npm --prefix backend run build",
-    "backend:test": "npm --prefix backend test",
+    "backend:test": "npm --prefix packages/shared run build && npm --prefix backend test",
     "db:seed:dev": "node --env-file-if-exists=.env backend/node_modules/tsx/dist/cli.mjs backend/src/scripts/seed-dev.ts",
     "build": "node --env-file-if-exists=.env scripts/with-app-env.mjs vite build && npm run backend:build && npm run db:migrate",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",

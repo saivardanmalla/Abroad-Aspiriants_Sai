@@ -65,16 +65,25 @@ export async function createStudent(
   const id = crypto.randomUUID();
 
   const row = await withTransaction(async (tx) => {
-    const countRow = await tx.queryOne<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM students WHERE organization_id = $1`,
-      [p.organizationId],
-    );
     const prefix =
       input.intake
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, "")
         .slice(0, 5) || "STU";
-    const code = `${prefix}_${String(Number(countRow?.cnt || 0) + 1).padStart(3, "0")}`;
+    // Serialize per-(organization, prefix) inside the transaction so concurrent
+    // same-prefix submissions never collide on student_code.
+    await tx.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))`,
+      [p.organizationId, prefix],
+    );
+    const maxRow = await tx.queryOne<{ max_seq: string | null }>(
+      `SELECT MAX(CAST(SUBSTRING(student_code FROM '_([0-9]+)$') AS INTEGER))::text AS max_seq
+       FROM students
+       WHERE organization_id = $1 AND student_code LIKE $2`,
+      [p.organizationId, `${prefix}_%`],
+    );
+    const nextSeq = Number(maxRow?.max_seq || 0) + 1;
+    const code = `${prefix}_${String(nextSeq).padStart(3, "0")}`;
 
     const student = await tx.queryOne(
       `INSERT INTO students (

@@ -765,6 +765,7 @@ export function StudentFormPage({ studentId }: { studentId?: string }) {
                 }
                 const target = steps[i];
                 if (
+                  target &&
                   (target.key === "documents" || target.key === "review") &&
                   !existing &&
                   !savedId

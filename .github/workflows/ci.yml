@@ -7,26 +7,22 @@ on:
     branches: [main]
 
 jobs:
-  server-tests:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/server
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - run: npm ci
-      - run: npm test
-
-  web-checks:
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm ci
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: npm run backend:build
       - run: npm run typecheck
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix backend run typecheck
+      - run: npm --prefix database run typecheck
+      - run: npm --prefix packages/shared run typecheck
+      - run: npm run lint
       - run: npm test
+      - run: npm run backend:test
