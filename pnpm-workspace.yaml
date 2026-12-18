@@ -4,7 +4,7 @@ packages:
   - "database"
   - "packages/*"
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: false
 overrides:
   tinypool: ">=2.1.2"
   "@vitest/mocker": ">=4.1.12"
