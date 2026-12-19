@@ -66,15 +66,17 @@ export async function loadUserAccess(userId: string, isSuperAdmin: boolean) {
     getCollection<{ id: string; user_id: string; is_active: boolean }>(COLLECTIONS.employees),
   ]);
 
-  const userRoleRows = await userRolesCol.find({ user_id: userId }).toArray();
+  const [userRoleRows, emp] = await Promise.all([
+    userRolesCol.find({ user_id: userId }).toArray(),
+    employeesCol.findOne({ user_id: userId, is_active: true }, { projection: { _id: 0, id: 1 } }),
+  ]);
   const roleIds = userRoleRows.map((ur) => ur.role_id);
 
-  const [roleRows, rolePermRows, emp] = await Promise.all([
+  const [roleRows, rolePermRows] = await Promise.all([
     roleIds.length > 0 ? rolesCol.find({ id: { $in: roleIds } }).toArray() : Promise.resolve([]),
     roleIds.length > 0
       ? rolePermsCol.find({ role_id: { $in: roleIds } }).toArray()
       : Promise.resolve([]),
-    employeesCol.findOne({ user_id: userId, is_active: true }, { projection: { _id: 0, id: 1 } }),
   ]);
 
   const roles = roleRows.map((r) => r.name);
@@ -268,72 +270,80 @@ export async function loginWithPassword(input: {
   const sessionId = crypto.randomUUID();
   const tokenFamily = crypto.randomUUID();
 
-  const { token: refreshToken, expiresAt } = await createRefreshToken({
-    userId: user.id,
-    organizationId: user.organization_id,
-    sessionId,
-    tokenFamily,
-  });
-  const accessToken = await createAccessToken({
-    userId: user.id,
-    organizationId: user.organization_id,
-    roles: access.roles,
-    permissions: access.permissions,
-    sessionId,
-  });
+  const [{ token: refreshToken, expiresAt }, accessToken] = await Promise.all([
+    createRefreshToken({
+      userId: user.id,
+      organizationId: user.organization_id,
+      sessionId,
+      tokenFamily,
+    }),
+    createAccessToken({
+      userId: user.id,
+      organizationId: user.organization_id,
+      roles: access.roles,
+      permissions: access.permissions,
+      sessionId,
+    }),
+  ]);
   const csrfToken = generateCsrfToken(sessionId);
 
   const now = new Date();
   const sessionsCol = await getCollection(COLLECTIONS.sessions);
-  await usersCol.updateOne(
-    { id: user.id },
-    {
-      $set: {
-        failed_login_attempts: 0,
-        locked_until: null,
-        last_login_at: now,
-        updated_at: now,
-      },
-    },
-  );
-  await sessionsCol.insertOne({
-    id: sessionId,
-    organization_id: user.organization_id,
-    user_id: user.id,
-    token_hash: hashToken(accessToken),
-    refresh_token_hash: hashToken(refreshToken),
-    token_family: tokenFamily,
-    csrf_secret_hash: hashToken(csrfToken),
-    ip_address: input.ipAddress ?? null,
-    user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
-    last_seen_at: now,
-    expires_at: expiresAt,
-    revoked_at: null,
-    revocation_reason: null,
-    created_at: now,
-    updated_at: now,
-  });
+  const needsRehash =
+    user.password_hash.startsWith("$2a$12$") || user.password_hash.startsWith("$2b$12$");
+  const nextPasswordHash = needsRehash ? await hashPassword(input.password) : undefined;
 
-  await recordLoginAttempt({
-    organizationId: user.organization_id,
-    userId: user.id,
-    email: normalizedEmail,
-    ipAddress: input.ipAddress,
-    userAgent: input.userAgent,
-    success: true,
-  });
-  await recordAuditEvent({
-    organizationId: user.organization_id,
-    actorId: user.id,
-    actorEmail: user.email,
-    actorRole: access.roles.join(",") || "user",
-    action: "auth.login",
-    resourceType: "session",
-    resourceId: sessionId,
-    requestId: input.requestId,
-    ipAddress: input.ipAddress,
-    userAgent: input.userAgent,
-  });
+  await Promise.all([
+    usersCol.updateOne(
+      { id: user.id },
+      {
+        $set: {
+          failed_login_attempts: 0,
+          locked_until: null,
+          last_login_at: now,
+          updated_at: now,
+          ...(nextPasswordHash ? { password_hash: nextPasswordHash } : {}),
+        },
+      },
+    ),
+    sessionsCol.insertOne({
+      id: sessionId,
+      organization_id: user.organization_id,
+      user_id: user.id,
+      token_hash: hashToken(accessToken),
+      refresh_token_hash: hashToken(refreshToken),
+      token_family: tokenFamily,
+      csrf_secret_hash: hashToken(csrfToken),
+      ip_address: input.ipAddress ?? null,
+      user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
+      last_seen_at: now,
+      expires_at: expiresAt,
+      revoked_at: null,
+      revocation_reason: null,
+      created_at: now,
+      updated_at: now,
+    }),
+    recordLoginAttempt({
+      organizationId: user.organization_id,
+      userId: user.id,
+      email: normalizedEmail,
+      ipAddress: input.ipAddress,
+      userAgent: input.userAgent,
+      success: true,
+    }),
+    recordAuditEvent({
+      organizationId: user.organization_id,
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: access.roles.join(",") || "user",
+      action: "auth.login",
+      resourceType: "session",
+      resourceId: sessionId,
+      requestId: input.requestId,
+      ipAddress: input.ipAddress,
+      userAgent: input.userAgent,
+    }),
+  ]);
 
   return {
     accessToken,

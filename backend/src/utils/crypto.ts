@@ -4,7 +4,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { env } from "../config/env.js";
 
 const jwtKey = new TextEncoder().encode(env.sessionSecret);
-const BCRYPT_ROUNDS = env.isTest ? 4 : 12;
+const BCRYPT_ROUNDS = env.isTest ? 4 : 10;
 
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, BCRYPT_ROUNDS);
