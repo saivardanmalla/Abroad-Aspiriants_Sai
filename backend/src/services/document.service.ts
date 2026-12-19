@@ -10,7 +10,7 @@ import {
   verifySignedDownloadToken,
 } from "../utils/crypto.js";
 import { BadRequestError, ForbiddenError, NotFoundError } from "../utils/errors.js";
-import { readVaultFile, validateUploadedDocument, writeVaultFile } from "../utils/file-security.js";
+import { readVaultObject, validateUploadedDocument, writeVaultObject } from "../utils/file-security.js";
 import { recordAuditEvent } from "./audit.service.js";
 
 const VALID_CATEGORIES = new Set<string>(DOCUMENT_CATEGORIES);
@@ -208,7 +208,7 @@ export async function uploadDocumentViaPortal(
   const randomVaultName = `${crypto.randomUUID()}${safeExt}`;
   const objectKey = `${pt.organizationId}/${pt.studentId}/${docId}/${randomVaultName}`;
 
-  writeVaultFile(objectKey, input.buffer);
+  await writeVaultObject(objectKey, input.buffer);
 
   const [tokensCol, docsCol, versionsCol] = await Promise.all([
     getCollection(COLLECTIONS.documentUploadTokens),
@@ -380,7 +380,7 @@ export async function downloadDocumentBySignedToken(rawToken: string) {
   );
   if (!version) throw new NotFoundError("Document file not found");
 
-  const bytes = readVaultFile(version.object_key);
+  const bytes = await readVaultObject(version.object_key);
   return {
     bytes,
     fileName: version.file_name,

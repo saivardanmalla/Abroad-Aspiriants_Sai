@@ -33,7 +33,7 @@ const EnvSchema = z
       .int()
       .positive()
       .default(15 * 1024 * 1024),
-    STORAGE_PROVIDER: z.enum(["local", "s3"]).default("local"),
+    STORAGE_PROVIDER: z.enum(["local", "mongodb", "s3"]).default("local"),
     LOCAL_STORAGE_DIR: z.string().default("./storage_vault"),
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
     MAX_FAILED_LOGIN_ATTEMPTS: z.coerce.number().int().positive().default(5),

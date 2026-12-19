@@ -21,3 +21,5 @@ test-results/
 
 .DS_Store
 Thumbs.db
+backend/storage_vault/
+.vercel/

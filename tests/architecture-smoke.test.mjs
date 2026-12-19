@@ -14,7 +14,7 @@ describe("Monorepo Architecture Verification", () => {
       "backend/src/controllers",
       "backend/src/services",
       "backend/src/routes",
-      "database/migrations",
+      "database/src",
       "packages/shared/src",
       "scripts",
       "docs",
@@ -34,8 +34,9 @@ describe("Monorepo Architecture Verification", () => {
     );
   });
 
-  test("Database schema and root launcher exist", () => {
-    assert.equal(fs.existsSync(path.join(root, "database/schema.sql")), true);
+  test("Database client, collections, and root launcher exist", () => {
+    assert.equal(fs.existsSync(path.join(root, "database/src/client.ts")), true);
+    assert.equal(fs.existsSync(path.join(root, "database/src/collections.ts")), true);
     assert.equal(fs.existsSync(path.join(root, "scripts/start-all.mjs")), true);
   });
 });

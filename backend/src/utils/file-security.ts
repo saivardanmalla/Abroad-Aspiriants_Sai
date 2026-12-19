@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { GridFSBucket } from "mongodb";
 import { env } from "../config/env.js";
-import { BadRequestError } from "./errors.js";
+import { getDb } from "../repositories/db.js";
+import { BadRequestError, NotFoundError } from "./errors.js";
 
 export const ALLOWED_UPLOAD_MIMES = new Set([
   "application/pdf",
@@ -107,4 +109,44 @@ export function writeVaultFile(
 export function readVaultFile(objectKey: string, rootDir = env.storageDir): Buffer {
   const target = resolveVaultPath(objectKey, rootDir);
   return fs.readFileSync(target);
+}
+
+/**
+ * Persist an uploaded document either to MongoDB GridFS (`STORAGE_PROVIDER=mongodb`)
+ * for stateless/ephemeral hosts like Render, or to the local vault directory.
+ */
+export async function writeVaultObject(objectKey: string, buffer: Buffer): Promise<string> {
+  if (env.STORAGE_PROVIDER === "mongodb") {
+    const db = await getDb();
+    const bucket = new GridFSBucket(db, { bucketName: "document_vault" });
+    await new Promise<void>((resolve, reject) => {
+      const uploadStream = bucket.openUploadStream(objectKey, {
+        metadata: { objectKey },
+      });
+      uploadStream.on("error", reject);
+      uploadStream.on("finish", () => resolve());
+      uploadStream.end(buffer);
+    });
+    return objectKey;
+  }
+  return writeVaultFile(objectKey, buffer);
+}
+
+export async function readVaultObject(objectKey: string): Promise<Buffer> {
+  if (env.STORAGE_PROVIDER === "mongodb") {
+    const db = await getDb();
+    const bucket = new GridFSBucket(db, { bucketName: "document_vault" });
+    const files = await bucket.find({ filename: objectKey }).limit(1).toArray();
+    if (files.length === 0) {
+      throw new NotFoundError("Document file not found in vault");
+    }
+    return new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const downloadStream = bucket.openDownloadStreamByName(objectKey);
+      downloadStream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      downloadStream.on("error", reject);
+      downloadStream.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+  }
+  return readVaultFile(objectKey);
 }

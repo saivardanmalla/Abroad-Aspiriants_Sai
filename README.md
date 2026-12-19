@@ -15,7 +15,7 @@ Abroad Aspirants is a full-stack international education consultancy CRM and stu
 - **University Catalog & Eligibility Engine**: Partner university search/management, automated eligibility scoring against student academics/scores, shortlist creation, and downloadable eligibility receipts.
 - **Secure Document Vault**: 8 document categories, magic-byte and extension validation, randomized private vault storage, short-lived HMAC-signed download URLs, version history, and ZIP/PDF exports.
 - **Payments & Installments**: Server-calculated balances, `FOR UPDATE` transactional installment logging, `Idempotency-Key` deduplication, refund records, Razorpay webhook signature verification, and payment audit history.
-- **Reports & Audit Center**: Exportable CSV and generated `.pdf` reports plus PostgreSQL trigger-protected immutable audit logs (`audit_logs`).
+- **Reports & Audit Center**: Exportable CSV and generated `.pdf` reports plus immutable audit logs (`audit_logs`).
 
 ---
 
@@ -32,7 +32,7 @@ Abroad Aspirants is a full-stack international education consultancy CRM and stu
 
 - **API Server**: Node.js 22+, [Express 5](https://expressjs.com/), TypeScript, Zod v4, Pino
 - **Security**: `bcryptjs`, `jose`, `helmet`, `cors`, `express-rate-limit`, `cookie-parser`, HMAC double-submit CSRF, RFC 6238 TOTP 2FA
-- **Database**: PostgreSQL 16 (`pg` connection pool), [Kysely](https://kysely.dev/) query builder & versioned migrations, Row-Level Security (RLS), and `@electric-sql/pglite` restricted to test/development fallback
+- **Database**: [MongoDB](https://www.mongodb.com/) (`mongodb` driver v7, with GridFS `document_vault` support for persistent production document storage and `mongodb-memory-server` for test fallback)
 
 ### Workspace, Testing & Deployment
 
@@ -57,19 +57,16 @@ pnpm install
 
 # Configure environment variables
 cp .env.example .env
-# Update DATABASE_URL, SESSION_SECRET, CSRF_SECRET_KEY, and PORT in .env
+# Update MONGODB_URI, SESSION_SECRET, JWT_SECRET_KEY, CSRF_SECRET_KEY, and PORT in .env
 ```
 
 ### Database Setup & Running Locally
 
 ```bash
-# 1. Apply versioned PostgreSQL migrations
-npm run db:migrate
+# 1. Initialize MongoDB collections and indexes (also runs automatically on backend startup)
+npm --prefix database run init-indexes
 
-# 2. Seed development Admin & Employee demo accounts
-npm run db:seed:dev
-
-# 3. Start both the Express 5 backend and Vite + TanStack Start frontend together
+# 2. Start both the Express 5 backend and Vite + TanStack Start frontend together
 npm start
 ```
 
@@ -118,8 +115,5 @@ npm run check:auth
 
 ## 📦 Building & Deployment
 
-```bash
-npm run build
-```
-
-This builds the TanStack Start + Nitro production bundle, compiles `@abroad-aspirants/shared` and `@abroad-aspirants/backend`, and runs database migrations. The project includes built-in Nitro Vercel compatibility (`vercel.json` / `nitro` preset) as well as `docker-compose.yml` for containerized PostgreSQL and backend execution.
+- **Backend (Render):** Configured in `render.yaml` (`abroad-aspirants-backend`) using `pnpm`, Node 22+, `MONGODB_URI` (MongoDB Atlas), and `STORAGE_PROVIDER=mongodb` (GridFS).
+- **Frontend (Vercel):** Configured in `vercel.json` using `pnpm`, Vite + TanStack Start + Nitro (`vercel` preset), and `/api/:path*` proxy rewrites to the Render backend.

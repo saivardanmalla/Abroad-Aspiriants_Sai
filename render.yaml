@@ -3,18 +3,22 @@ services:
     name: abroad-aspirants-backend
     runtime: node
     plan: free
-    buildCommand: pnpm install --frozen-lockfile && npm run backend:build
-    startCommand: npm run backend:start
+    buildCommand: pnpm install --frozen-lockfile && pnpm --filter @abroad-aspirants/shared build && pnpm --filter @abroad-aspirants/database build && pnpm --filter @abroad-aspirants/backend build
+    startCommand: node backend/dist/server.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
       - key: PORT
         value: "5000"
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME
         value: abroad_aspirants
+      - key: ALLOW_MEMORY_MONGO_FALLBACK
+        value: "false"
       - key: SESSION_SECRET
         generateValue: true
       - key: JWT_SECRET_KEY
@@ -24,20 +28,10 @@ services:
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAMESITE
-        value: none
+        value: lax
+      - key: STORAGE_PROVIDER
+        value: mongodb
       - key: FRONTEND_URL
-        value: https://abroad-aspirants-frontend.onrender.com
+        value: https://abroad-aspirants.vercel.app
       - key: CORS_ORIGIN
-        value: https://abroad-aspirants-frontend.onrender.com
-
-  - type: web
-    name: abroad-aspirants-frontend
-    runtime: node
-    plan: free
-    buildCommand: pnpm install --frozen-lockfile && npx vite build
-    startCommand: npx vite preview --host 0.0.0.0 --port $PORT
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: VITE_API_BASE_URL
-        value: https://abroad-aspirants-backend.onrender.com/api/v1
+        value: https://abroad-aspirants.vercel.app

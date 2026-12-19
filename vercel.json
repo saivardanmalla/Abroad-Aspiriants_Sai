@@ -1,3 +1,10 @@
 {
-  "installCommand": "npm install --omit=dev --no-audit --no-fund"
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm exec vite build",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://abroad-aspirants-backend.onrender.com/api/:path*"
+    }
+  ]
 }
