@@ -5,6 +5,7 @@ import { StoreHydration, ThemeSync } from "@/components/theme-sync";
 import { Toaster } from "sonner";
 import { AppErrorComponent } from "@/lib/error-component";
 import appCss from "../styles.css?url";
+import faviconUrl from "../../public/brand/logo-mark.svg?url";
 
 const APP_NAME = "Abroad Aspirants";
 
@@ -22,7 +23,7 @@ export const Route = createRootRoute({
       },
     ],
     links: [
-      { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+      { rel: "icon", type: "image/svg+xml", href: faviconUrl },
       { rel: "stylesheet", href: appCss },
       { rel: "manifest", href: "/__grok/manifest.webmanifest" },
       { rel: "apple-touch-icon", href: "/__grok/icon-180.png" },
