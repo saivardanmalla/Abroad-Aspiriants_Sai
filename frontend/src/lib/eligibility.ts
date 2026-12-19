@@ -112,6 +112,37 @@ function check(partial: Omit<RequirementCheck, "hard"> & { hard?: boolean }): Re
   return { hard: false, ...partial };
 }
 
+function parseIntakeMonth(intake: string): { year: number; month: number } | null {
+  const MONTHS: Record<string, number> = {
+    jan: 0, january: 0,
+    feb: 1, february: 1,
+    mar: 2, march: 2,
+    apr: 3, april: 3,
+    may: 4,
+    jun: 5, june: 5,
+    jul: 6, july: 6,
+    aug: 7, august: 7,
+    sep: 8, sept: 8, september: 8,
+    oct: 9, october: 9,
+    nov: 10, november: 10,
+    dec: 11, december: 11,
+  };
+  const match = intake.trim().match(/^([a-zA-Z]+)\s+(\d{4})$/);
+  if (!match) return null;
+  const month = MONTHS[match[1]!.toLowerCase()];
+  const year = Number(match[2]);
+  if (month === undefined || !Number.isFinite(year)) return null;
+  return { year, month };
+}
+
+function isIntakeExpired(parsed: { year: number; month: number } | null, nowMs: number): boolean {
+  if (!parsed) return false;
+  const nowDate = new Date(nowMs);
+  const currentYear = nowDate.getUTCFullYear();
+  const currentMonth = nowDate.getUTCMonth();
+  return parsed.year < currentYear || (parsed.year === currentYear && parsed.month < currentMonth);
+}
+
 export function matchStudentToUniversity(
   student: Student,
   university: University,
@@ -173,20 +204,29 @@ export function matchStudentToUniversity(
     gaps.push(`Field mismatch — ${student.branch} vs ${university.branch}.`);
   }
 
-  const intakeOk = student.intake === university.intake;
+  const now = Date.now();
+  const parsedIntake = parseIntakeMonth(university.intake);
+  const intakeExpired = isIntakeExpired(parsedIntake, now);
+  const intakeOk = !intakeExpired && student.intake === university.intake;
   checks.push(
     check({
       id: "intake",
       label: "Intake",
       required: university.intake,
       actual: student.intake,
-      status: intakeOk ? "met" : "close",
-      detail: intakeOk
-        ? "Intake matches the student's plan."
-        : `Student is targeting ${student.intake}; this course opens ${university.intake}.`,
+      status: intakeExpired ? "missing" : intakeOk ? "met" : "close",
+      detail: intakeExpired
+        ? `Intake ${university.intake} has already passed.`
+        : intakeOk
+          ? "Intake matches the student's plan."
+          : `Student is targeting ${student.intake}; this course opens ${university.intake}.`,
+      hard: intakeExpired,
     }),
   );
-  if (intakeOk) {
+  if (intakeExpired) {
+    score -= 10;
+    gaps.push(`Intake ${university.intake} has already passed.`);
+  } else if (intakeOk) {
     score += 6;
     reasons.push(`Intake ${university.intake} matches.`);
   } else {
@@ -403,10 +443,36 @@ export function matchStudentToUniversity(
     nextSteps.push("Schedule GRE, or move this university to a stretch list.");
   }
 
-  const deadline = new Date(university.deadline).getTime();
-  const now = Date.now();
+  const deadlineDate = new Date(university.deadline);
+  const deadline = deadlineDate.getTime();
   const daysLeft = Math.ceil((deadline - now) / 86400000);
-  if (daysLeft < 0) {
+  const deadlineAfterIntake =
+    parsedIntake !== null &&
+    !Number.isNaN(deadline) &&
+    (deadlineDate.getUTCFullYear() > parsedIntake.year ||
+      (deadlineDate.getUTCFullYear() === parsedIntake.year &&
+        deadlineDate.getUTCMonth() > parsedIntake.month));
+
+  if (intakeExpired || deadlineAfterIntake) {
+    checks.push(
+      check({
+        id: "deadline",
+        label: "Deadline",
+        required: "Cycle review",
+        actual: "Review required",
+        status: intakeExpired ? "missing" : "close",
+        detail: deadlineAfterIntake
+          ? `Published deadline (${university.deadline}) falls after the ${university.intake} intake — confirm the cycle before applying.`
+          : `Intake ${university.intake} has passed; confirm the next intake cycle.`,
+        hard: intakeExpired,
+      }),
+    );
+    gaps.push(
+      deadlineAfterIntake
+        ? "Application deadline falls after the listed intake month — verify cycle dates."
+        : "Intake cycle has ended — confirm next intake dates.",
+    );
+  } else if (daysLeft < 0) {
     checks.push(
       check({
         id: "deadline",
@@ -493,8 +559,11 @@ export function summarizeMatches(matches: UniversityMatch[]) {
 }
 
 export function suggestedShortlist(matches: UniversityMatch[], limit = 5) {
-  const eligible = matches.filter((m) => m.verdict === "eligible");
-  const close = matches.filter((m) => m.verdict === "close");
+  const active = matches.filter(
+    (m) => !m.checks.some((c) => c.id === "intake" && c.status === "missing"),
+  );
+  const eligible = active.filter((m) => m.verdict === "eligible");
+  const close = active.filter((m) => m.verdict === "close");
   return [...eligible, ...close].slice(0, limit).map((m) => m.universityId);
 }
 

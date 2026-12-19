@@ -18,6 +18,7 @@ import {
   type UniversityMatch,
 } from "@/lib/eligibility";
 import { downloadText, formatINR, formatShortDate } from "@/lib/format";
+import { RECEIPT_LOGO_BASE64 } from "@/lib/receipt-logo-data";
 import type { OrgSettings, Student, University, User } from "@/lib/types";
 
 export function EligibilityReportDialog({
@@ -279,6 +280,7 @@ function buildReportHtml({
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>University shortlist — ${escapeHtml(student.name)}</title>
   <style>
     :root { color-scheme: light; }
@@ -331,7 +333,7 @@ function buildReportHtml({
   <div class="page">
     <header class="top">
       <div class="brand">
-        <img src="/brand/logo.svg" alt="Abroad Aspirants" style="height:38px;width:auto;object-fit:contain;" />
+        <img src="data:image/jpeg;base64,${RECEIPT_LOGO_BASE64}" alt="Abroad Aspirants" style="height:38px;width:auto;object-fit:contain;" />
       </div>
       <div class="docid">
         <div>${escapeHtml(reportId(student))}</div>
@@ -355,7 +357,7 @@ function buildReportHtml({
     <footer>
       This report is an internal eligibility assessment based on the student's current academic profile and published university requirements.
       Final admission decisions rest with the university. Requirements can change — always reconfirm on the official portal before applying.
-      ${settings.legalName ? escapeHtml(settings.legalName) + "." : ""}
+      ${settings.legalName ? escapeHtml(settings.legalName.replace(/\.+$/, "")) + "." : ""}
     </footer>
   </div>
 </body>
