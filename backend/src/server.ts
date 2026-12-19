@@ -7,7 +7,7 @@ const app = createApp();
 
 const server = app.listen(env.PORT, "0.0.0.0", () => {
   logger.info(
-    { port: env.PORT, env: env.NODE_ENV, pgliteFallback: env.allowPgliteFallback },
+    { port: env.PORT, env: env.NODE_ENV, memoryMongoFallback: env.allowMemoryMongoFallback },
     "Authoritative backend server listening",
   );
 });

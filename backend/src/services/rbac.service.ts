@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { ALL_PERMISSIONS, DEFAULT_EMPLOYEE_PERMISSIONS } from "@abroad-aspirants/shared";
-import { query, queryOne, withTransaction } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, stripId } from "../repositories/db.js";
 import type { Principal } from "../types/auth.js";
 import { hashPassword } from "../utils/crypto.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../utils/errors.js";
@@ -10,27 +10,73 @@ import { revokeAllUserSessions } from "./auth.service.js";
 const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSIONS);
 
 export async function listEmployees(p: Principal) {
-  return query(
-    `SELECT e.id, e.user_id, e.employee_code, u.full_name, u.email,
-            e.department, e.designation, e.phone, e.is_active,
-            u.is_active AS user_is_active, u.locked_until, u.mfa_enabled,
-            COALESCE(
-              ARRAY(
-                SELECT DISTINCT pm.code
-                FROM permissions pm
-                JOIN role_permissions rp ON rp.permission_id = pm.id
-                JOIN user_roles ur ON ur.role_id = rp.role_id
-                WHERE ur.user_id = u.id
-                ORDER BY pm.code
-              ),
-              ARRAY[]::text[]
-            ) AS permissions
-     FROM employees e
-     JOIN users u ON u.id = e.user_id
-     WHERE e.organization_id = $1
-     ORDER BY e.created_at DESC`,
-    [p.organizationId],
-  );
+  const [employeesCol, usersCol, userRolesCol, rolePermsCol, permsCol] = await Promise.all([
+    getCollection(COLLECTIONS.employees),
+    getCollection(COLLECTIONS.users),
+    getCollection<{ user_id: string; role_id: string }>(COLLECTIONS.userRoles),
+    getCollection<{ role_id: string; permission_id: string }>(COLLECTIONS.rolePermissions),
+    getCollection<{ id: string; code: string }>(COLLECTIONS.permissions),
+  ]);
+
+  const employees = await employeesCol
+    .find({ organization_id: p.organizationId }, { projection: { _id: 0 } })
+    .sort({ created_at: -1 })
+    .toArray();
+  if (employees.length === 0) return [];
+
+  const userIds = employees.map((e) => String(e.user_id));
+  const [users, userRoles, allPerms] = await Promise.all([
+    usersCol.find({ id: { $in: userIds } }, { projection: { _id: 0 } }).toArray(),
+    userRolesCol.find({ user_id: { $in: userIds } }).toArray(),
+    permsCol.find({}, { projection: { _id: 0 } }).toArray(),
+  ]);
+
+  const roleIds = [...new Set(userRoles.map((ur) => ur.role_id))];
+  const rolePerms =
+    roleIds.length > 0 ? await rolePermsCol.find({ role_id: { $in: roleIds } }).toArray() : [];
+
+  const userMap = new Map(users.map((u) => [String(u.id), u]));
+  const permMap = new Map(allPerms.map((pm) => [pm.id, pm.code]));
+  const rolePermMap = new Map<string, string[]>();
+  for (const rp of rolePerms) {
+    const code = permMap.get(rp.permission_id);
+    if (!code) continue;
+    const arr = rolePermMap.get(rp.role_id) ?? [];
+    arr.push(code);
+    rolePermMap.set(rp.role_id, arr);
+  }
+  const userRolesMap = new Map<string, string[]>();
+  for (const ur of userRoles) {
+    const arr = userRolesMap.get(ur.user_id) ?? [];
+    arr.push(ur.role_id);
+    userRolesMap.set(ur.user_id, arr);
+  }
+
+  return employees.map((e) => {
+    const u = userMap.get(String(e.user_id));
+    const rIds = userRolesMap.get(String(e.user_id)) ?? [];
+    const perms = new Set<string>();
+    for (const rId of rIds) {
+      for (const code of rolePermMap.get(rId) ?? []) {
+        perms.add(code);
+      }
+    }
+    return {
+      id: e.id,
+      user_id: e.user_id,
+      employee_code: e.employee_code,
+      full_name: u?.full_name ?? null,
+      email: u?.email ?? null,
+      department: e.department,
+      designation: e.designation,
+      phone: e.phone ?? null,
+      is_active: e.is_active,
+      user_is_active: u?.is_active ?? false,
+      locked_until: u?.locked_until ?? null,
+      mfa_enabled: u?.mfa_enabled ?? false,
+      permissions: [...perms].sort(),
+    };
+  });
 }
 
 export async function createEmployeeWithAccess(
@@ -48,10 +94,8 @@ export async function createEmployeeWithAccess(
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
   const email = input.email.toLowerCase();
-  const existing = await queryOne<{ id: string }>(
-    `SELECT id FROM users WHERE organization_id = $1 AND email = $2`,
-    [p.organizationId, email],
-  );
+  const usersCol = await getCollection(COLLECTIONS.users);
+  const existing = await usersCol.findOne({ organization_id: p.organizationId, email });
   if (existing) {
     throw new ConflictError("An account with this email already exists");
   }
@@ -69,86 +113,105 @@ export async function createEmployeeWithAccess(
   const empId = crypto.randomUUID();
   const customRoleId = crypto.randomUUID();
   const empCode = `EMP-${userId.slice(0, 6).toUpperCase()}`;
+  const now = new Date();
 
-  const emp = await withTransaction(async (tx) => {
-    await tx.query(
-      `INSERT INTO users (id, organization_id, branch_id, email, full_name, password_hash, is_super_admin)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        userId,
-        p.organizationId,
-        p.branchId,
-        email,
-        input.full_name,
-        passHash,
-        input.role === "admin",
-      ],
-    );
+  const [employeesCol, rolesCol, userRolesCol, permsCol, rolePermsCol] = await Promise.all([
+    getCollection(COLLECTIONS.employees),
+    getCollection<{ id: string; organization_id: string; name: string }>(COLLECTIONS.roles),
+    getCollection(COLLECTIONS.userRoles),
+    getCollection<{ id: string; code: string }>(COLLECTIONS.permissions),
+    getCollection(COLLECTIONS.rolePermissions),
+  ]);
 
-    const createdEmp = await tx.queryOne(
-      `INSERT INTO employees (id, organization_id, user_id, branch_id, employee_code, department, designation, phone)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING *`,
-      [
-        empId,
-        p.organizationId,
-        userId,
-        p.branchId,
-        empCode,
-        input.department,
-        input.designation,
-        input.phone ?? null,
-      ],
-    );
+  await usersCol.insertOne({
+    id: userId,
+    organization_id: p.organizationId,
+    branch_id: p.branchId,
+    email,
+    full_name: input.full_name,
+    password_hash: passHash,
+    is_active: true,
+    is_super_admin: input.role === "admin",
+    mfa_enabled: false,
+    mfa_secret: null,
+    failed_login_attempts: 0,
+    locked_until: null,
+    password_changed_at: null,
+    deactivated_at: null,
+    last_login_at: null,
+    created_at: now,
+    updated_at: now,
+  });
 
-    // Ensure base role exists for this org
-    let baseRole = await tx.queryOne<{ id: string }>(
-      `SELECT id FROM roles WHERE organization_id = $1 AND name = $2`,
-      [p.organizationId, input.role],
+  const empDoc = {
+    id: empId,
+    organization_id: p.organizationId,
+    user_id: userId,
+    branch_id: p.branchId,
+    employee_code: empCode,
+    department: input.department,
+    designation: input.designation,
+    phone: input.phone ?? null,
+    max_active_students: 50,
+    is_active: true,
+    created_at: now,
+    updated_at: now,
+  };
+  await employeesCol.insertOne({ ...empDoc });
+
+  let baseRole: { id: string; organization_id: string; name: string } | null =
+    await rolesCol.findOne(
+      { organization_id: p.organizationId, name: input.role },
+      { projection: { _id: 0 } },
     );
-    if (!baseRole) {
-      const baseRoleId = crypto.randomUUID();
-      baseRole = await tx.queryOne<{ id: string }>(
-        `INSERT INTO roles (id, organization_id, name, description, is_system)
-         VALUES ($1, $2, $3, $4, TRUE)
-         RETURNING id`,
-        [baseRoleId, p.organizationId, input.role, `${input.role} role`],
+  if (!baseRole) {
+    const baseRoleId = crypto.randomUUID();
+    await rolesCol.insertOne({
+      id: baseRoleId,
+      organization_id: p.organizationId,
+      name: input.role,
+      description: `${input.role} role`,
+      is_system: true,
+      created_at: now,
+      updated_at: now,
+    } as never);
+    baseRole = { id: baseRoleId, organization_id: p.organizationId, name: input.role };
+  }
+
+  await userRolesCol.updateOne(
+    { user_id: userId, role_id: baseRole.id },
+    { $setOnInsert: { id: crypto.randomUUID(), user_id: userId, role_id: baseRole.id } },
+    { upsert: true },
+  );
+
+  const customRoleName = `emp_perms:${empId}`;
+  await rolesCol.insertOne({
+    id: customRoleId,
+    organization_id: p.organizationId,
+    name: customRoleName,
+    description: `Granular permissions for ${email}`,
+    is_system: false,
+    created_at: now,
+    updated_at: now,
+  } as never);
+  await userRolesCol.insertOne({
+    id: crypto.randomUUID(),
+    user_id: userId,
+    role_id: customRoleId,
+  });
+
+  if (requestedPerms.length > 0) {
+    const permRows = await permsCol.find({ code: { $in: requestedPerms } }).toArray();
+    if (permRows.length > 0) {
+      await rolePermsCol.insertMany(
+        permRows.map((perm) => ({
+          id: crypto.randomUUID(),
+          role_id: customRoleId,
+          permission_id: perm.id,
+        })),
       );
     }
-
-    await tx.query(
-      `INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-      [crypto.randomUUID(), userId, baseRole!.id],
-    );
-
-    // Per-employee custom permission role so permissions can be tuned independently
-    const customRoleName = `emp_perms:${empId}`;
-    await tx.query(
-      `INSERT INTO roles (id, organization_id, name, description, is_system)
-       VALUES ($1, $2, $3, $4, FALSE)`,
-      [customRoleId, p.organizationId, customRoleName, `Granular permissions for ${email}`],
-    );
-    await tx.query(`INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3)`, [
-      crypto.randomUUID(),
-      userId,
-      customRoleId,
-    ]);
-
-    if (requestedPerms.length > 0) {
-      const permRows = await tx.query<{ id: string; code: string }>(
-        `SELECT id, code FROM permissions WHERE code = ANY($1::text[])`,
-        [requestedPerms],
-      );
-      for (const perm of permRows) {
-        await tx.query(
-          `INSERT INTO role_permissions (id, role_id, permission_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-          [crypto.randomUUID(), customRoleId, perm.id],
-        );
-      }
-    }
-
-    return createdEmp;
-  }, p);
+  }
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -164,7 +227,7 @@ export async function createEmployeeWithAccess(
     changedFields: { email, role: input.role, permissions: requestedPerms },
   });
 
-  return emp;
+  return stripId(empDoc);
 }
 
 export async function updateEmployeePermissions(
@@ -178,63 +241,78 @@ export async function updateEmployeePermissions(
     throw new BadRequestError(`Unknown permission code(s): ${invalid.join(", ")}`);
   }
 
-  const emp = await queryOne<{ id: string; user_id: string }>(
-    `SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2`,
-    [employeeId, p.organizationId],
+  const [employeesCol, rolesCol, userRolesCol, rolePermsCol, permsCol] = await Promise.all([
+    getCollection<{ id: string; user_id: string }>(COLLECTIONS.employees),
+    getCollection<{ id: string; organization_id: string; name: string }>(COLLECTIONS.roles),
+    getCollection<{ user_id: string; role_id: string }>(COLLECTIONS.userRoles),
+    getCollection<{ role_id: string; permission_id: string }>(COLLECTIONS.rolePermissions),
+    getCollection<{ id: string; code: string }>(COLLECTIONS.permissions),
+  ]);
+
+  const emp = await employeesCol.findOne(
+    { id: employeeId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, user_id: 1 } },
   );
   if (!emp) throw new NotFoundError("Employee not found");
 
-  await withTransaction(async (tx) => {
-    const customRoleName = `emp_perms:${emp.id}`;
-    let role = await tx.queryOne<{ id: string }>(
-      `SELECT id FROM roles WHERE organization_id = $1 AND name = $2`,
-      [p.organizationId, customRoleName],
+  const customRoleName = `emp_perms:${emp.id}`;
+  let role: { id: string; organization_id: string; name: string } | null =
+    await rolesCol.findOne(
+      { organization_id: p.organizationId, name: customRoleName },
+      { projection: { _id: 0 } },
     );
-    if (!role) {
-      const newRoleId = crypto.randomUUID();
-      role = await tx.queryOne<{ id: string }>(
-        `INSERT INTO roles (id, organization_id, name, description, is_system)
-         VALUES ($1, $2, $3, $4, FALSE) RETURNING id`,
-        [
-          newRoleId,
-          p.organizationId,
-          customRoleName,
-          `Granular permissions for employee ${emp.id}`,
-        ],
-      );
-      await tx.query(
-        `INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [crypto.randomUUID(), emp.user_id, role!.id],
+  if (!role) {
+    const newRoleId = crypto.randomUUID();
+    const now = new Date();
+    await rolesCol.insertOne({
+      id: newRoleId,
+      organization_id: p.organizationId,
+      name: customRoleName,
+      description: `Granular permissions for employee ${emp.id}`,
+      is_system: false,
+      created_at: now,
+      updated_at: now,
+    } as never);
+    role = { id: newRoleId, organization_id: p.organizationId, name: customRoleName };
+    await userRolesCol.updateOne(
+      { user_id: emp.user_id, role_id: role.id },
+      { $setOnInsert: { id: crypto.randomUUID(), user_id: emp.user_id, role_id: role.id } } as never,
+      { upsert: true },
+    );
+  }
+
+  // Clear permissions on custom role
+  await rolePermsCol.deleteMany({ role_id: role.id });
+
+  // Detach other roles that grant permissions so custom role is authoritative
+  const existingUserRoles = await userRolesCol.find({ user_id: emp.user_id }).toArray();
+  const otherRoleIds = existingUserRoles
+    .map((ur) => ur.role_id)
+    .filter((id) => id !== role!.id);
+  if (otherRoleIds.length > 0) {
+    const rolesWithPerms = await rolePermsCol.distinct("role_id", {
+      role_id: { $in: otherRoleIds },
+    });
+    if (rolesWithPerms.length > 0) {
+      await userRolesCol.deleteMany({
+        user_id: emp.user_id,
+        role_id: { $in: rolesWithPerms },
+      });
+    }
+  }
+
+  if (permissions.length > 0) {
+    const permRows = await permsCol.find({ code: { $in: permissions } }).toArray();
+    if (permRows.length > 0) {
+      await rolePermsCol.insertMany(
+        permRows.map((perm) => ({
+          id: crypto.randomUUID(),
+          role_id: role!.id,
+          permission_id: perm.id,
+        })) as never[],
       );
     }
-
-    // Clear all custom & base role_permissions attached directly to this user's custom role
-    await tx.query(`DELETE FROM role_permissions WHERE role_id = $1`, [role!.id]);
-
-    // Ensure user isn't inheriting extra permissions from shared non-custom roles
-    await tx.query(
-      `DELETE FROM user_roles ur
-       USING roles r
-       WHERE ur.role_id = r.id
-         AND ur.user_id = $1
-         AND r.id <> $2
-         AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = r.id)`,
-      [emp.user_id, role!.id],
-    );
-
-    if (permissions.length > 0) {
-      const permRows = await tx.query<{ id: string }>(
-        `SELECT id FROM permissions WHERE code = ANY($1::text[])`,
-        [permissions],
-      );
-      for (const perm of permRows) {
-        await tx.query(
-          `INSERT INTO role_permissions (id, role_id, permission_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-          [crypto.randomUUID(), role!.id, perm.id],
-        );
-      }
-    }
-  }, p);
+  }
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -259,31 +337,43 @@ export async function setEmployeeActiveStatus(
   active: boolean,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const emp = await queryOne<{ id: string; user_id: string }>(
-    `SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2`,
-    [employeeId, p.organizationId],
+  const [employeesCol, usersCol] = await Promise.all([
+    getCollection<{ id: string; user_id: string }>(COLLECTIONS.employees),
+    getCollection(COLLECTIONS.users),
+  ]);
+
+  const emp = await employeesCol.findOne(
+    { id: employeeId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, user_id: 1 } },
   );
   if (!emp) throw new NotFoundError("Employee not found");
   if (!active && emp.user_id === p.userId) {
     throw new BadRequestError("Cannot deactivate your own account");
   }
 
-  await withTransaction(async (tx) => {
-    await tx.query(`UPDATE employees SET is_active = $1, updated_at = NOW() WHERE id = $2`, [
-      active,
-      emp.id,
-    ]);
-    await tx.query(
-      `UPDATE users
-       SET is_active = $1,
-           deactivated_at = CASE WHEN $1 THEN NULL ELSE NOW() END,
-           failed_login_attempts = CASE WHEN $1 THEN 0 ELSE failed_login_attempts END,
-           locked_until = CASE WHEN $1 THEN NULL ELSE locked_until END,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [active, emp.user_id],
-    );
-  }, p);
+  const now = new Date();
+  await employeesCol.updateOne(
+    { id: emp.id },
+    { $set: { is_active: active, updated_at: now } },
+  );
+  await usersCol.updateOne(
+    { id: emp.user_id },
+    {
+      $set: active
+        ? {
+            is_active: true,
+            deactivated_at: null,
+            failed_login_attempts: 0,
+            locked_until: null,
+            updated_at: now,
+          }
+        : {
+            is_active: false,
+            deactivated_at: now,
+            updated_at: now,
+          },
+    },
+  );
 
   if (!active) {
     await revokeAllUserSessions(emp.user_id, "account_deactivated");

@@ -1,3 +1,3 @@
-export { db, pool, closeDb } from "./client.js";
-export type { Database } from "./database.types.js";
-export { withTransaction } from "./transaction.js";
+export { mongoClient, getMongoDb, resolveDbName, closeDb } from "./client.js";
+export { COLLECTIONS, ensureIndexes } from "./collections.js";
+export type { CollectionName } from "./collections.js";

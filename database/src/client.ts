@@ -1,27 +1,44 @@
-import { Kysely, PostgresDialect } from "kysely";
-import { Pool } from "pg";
-import type { Database } from "./database.types.js";
+import { MongoClient, type Db } from "mongodb";
 
 const isProduction = process.env.NODE_ENV === "production";
-const rawUrl = process.env.DATABASE_URL?.trim();
+const rawUri = process.env.MONGODB_URI?.trim();
 
-if (isProduction && !rawUrl) {
-  throw new Error("DATABASE_URL is required in production; refusing insecure fallback.");
+if (isProduction && !rawUri) {
+  throw new Error("MONGODB_URI is required in production; refusing insecure fallback.");
 }
 
-const connectionString = rawUrl || "postgresql://postgres:postgres@localhost:5432/abroad_aspirants";
+const connectionUri = rawUri || "mongodb://localhost:27017/abroad_aspirants";
 
-export const pool = new Pool({
-  connectionString,
-  max: Number(process.env.DB_POOL_MAX ?? 20),
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+export const mongoClient = new MongoClient(connectionUri, {
+  maxPoolSize: Number(process.env.DB_POOL_MAX ?? 20),
+  serverSelectionTimeoutMS: 5_000,
+  connectTimeoutMS: 5_000,
 });
 
-export const db = new Kysely<Database>({
-  dialect: new PostgresDialect({ pool }),
-});
+let connectedDb: Db | null = null;
+
+export function resolveDbName(uri: string): string {
+  const explicit = process.env.MONGODB_DB_NAME?.trim();
+  if (explicit) return explicit;
+  try {
+    const parsed = new URL(uri);
+    const pathName = parsed.pathname.replace(/^\//, "").split("/")[0];
+    if (pathName) return pathName;
+  } catch {
+    // ignore malformed URI fallback
+  }
+  return "abroad_aspirants";
+}
+
+export async function getMongoDb(): Promise<Db> {
+  if (!connectedDb) {
+    await mongoClient.connect();
+    connectedDb = mongoClient.db(resolveDbName(connectionUri));
+  }
+  return connectedDb;
+}
 
 export async function closeDb(): Promise<void> {
-  await db.destroy();
+  await mongoClient.close();
+  connectedDb = null;
 }

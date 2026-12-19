@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 import type { PermissionCode } from "@abroad-aspirants/shared";
-import { query, queryOne } from "../repositories/db.js";
+import { COLLECTIONS, getCollection } from "../repositories/db.js";
 import { auditContextFromReq, recordAuditEvent } from "../services/audit.service.js";
+import { loadUserAccess } from "../services/auth.service.js";
 import { hashToken, verifyCsrfToken, verifyJwt } from "../utils/crypto.js";
 import { ForbiddenError, NotFoundError, UnauthorizedError } from "../utils/errors.js";
 
@@ -12,8 +13,8 @@ function isUuid(v: unknown): v is string {
 }
 
 /**
- * Verify JWT + active PostgreSQL session + active user + CSRF (for cookie mutations).
- * Attaches authoritative `req.principal` loaded from PostgreSQL (deny-by-default).
+ * Verify JWT + active MongoDB session + active user + CSRF (for cookie mutations).
+ * Attaches authoritative `req.principal` loaded from MongoDB (deny-by-default).
  */
 export function authenticate() {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
@@ -53,95 +54,66 @@ export function authenticate() {
         }
       }
 
-      // Enforce server-side session revocation & expiration + load user & employee in one round-trip
-      const authRow = await queryOne<{
-        session_id: string;
-        expires_at: string;
-        revoked_at: string | null;
-        user_id: string;
-        organization_id: string;
-        branch_id: string | null;
-        email: string;
-        full_name: string;
-        is_active: boolean;
-        deactivated_at: string | null;
-        is_super_admin: boolean;
-        locked_until: string | null;
-        employee_id: string | null;
-      }>(
-        `SELECT s.id AS session_id,
-                s.expires_at,
-                s.revoked_at,
-                u.id AS user_id,
-                u.organization_id,
-                u.branch_id,
-                u.email,
-                u.full_name,
-                u.is_active,
-                u.deactivated_at,
-                u.is_super_admin,
-                u.locked_until,
-                e.id AS employee_id
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id
-         LEFT JOIN employees e ON e.user_id = u.id AND e.is_active = TRUE
-         WHERE s.id = $1 AND s.user_id = $2`,
-        [sessionId, userId],
-      );
+      const [sessionsCol, usersCol] = await Promise.all([
+        getCollection<{
+          id: string;
+          user_id: string;
+          expires_at: Date | string;
+          revoked_at: Date | string | null;
+        }>(COLLECTIONS.sessions),
+        getCollection<{
+          id: string;
+          organization_id: string;
+          branch_id: string | null;
+          email: string;
+          full_name: string;
+          is_active: boolean;
+          deactivated_at: Date | string | null;
+          is_super_admin: boolean;
+          locked_until: Date | string | null;
+        }>(COLLECTIONS.users),
+      ]);
 
-      if (!authRow || authRow.revoked_at) {
+      const [session, user] = await Promise.all([
+        sessionsCol.findOne({ id: sessionId, user_id: userId }, { projection: { _id: 0 } }),
+        usersCol.findOne({ id: userId }, { projection: { _id: 0 } }),
+      ]);
+
+      if (!session || session.revoked_at) {
         throw new UnauthorizedError("Session has been revoked");
       }
-      if (new Date(authRow.expires_at).getTime() <= Date.now()) {
+      if (new Date(session.expires_at).getTime() <= Date.now()) {
         throw new UnauthorizedError("Session expired");
       }
-      if (!authRow.is_active || authRow.deactivated_at) {
+      if (!user || !user.is_active || user.deactivated_at) {
         throw new UnauthorizedError("User account is inactive or not found");
       }
-      if (authRow.locked_until && new Date(authRow.locked_until).getTime() > Date.now()) {
+      if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
         throw new UnauthorizedError("Account is temporarily locked");
       }
 
-      const [roleRows, permRows] = await Promise.all([
-        query<{ name: string }>(
-          `SELECT r.name
-           FROM roles r
-           JOIN user_roles ur ON ur.role_id = r.id
-           WHERE ur.user_id = $1`,
-          [authRow.user_id],
-        ),
-        query<{ code: string }>(
-          `SELECT DISTINCT p.code
-           FROM permissions p
-           JOIN role_permissions rp ON rp.permission_id = p.id
-           JOIN user_roles ur ON ur.role_id = rp.role_id
-           WHERE ur.user_id = $1`,
-          [authRow.user_id],
-        ),
-      ]);
+      const access = await loadUserAccess(user.id, user.is_super_admin);
+      const roles = new Set(access.roles);
+      const permissions = new Set<string>(access.permissions);
 
-      const roles = new Set(roleRows.map((r) => r.name));
-      if (authRow.is_super_admin) roles.add("super_admin");
-      const permissions = new Set<string>(permRows.map((p) => p.code));
-
-      const isAdmin = authRow.is_super_admin || roles.has("admin") || roles.has("super_admin");
+      const isAdmin = user.is_super_admin || roles.has("admin") || roles.has("super_admin");
       const isCounselorOnly = !isAdmin && (roles.has("employee") || roles.has("counselor"));
 
       // Touch session last_seen_at non-blockingly
-      void query(`UPDATE sessions SET last_seen_at = NOW(), updated_at = NOW() WHERE id = $1`, [
-        authRow.session_id,
-      ]).catch(() => undefined);
+      void sessionsCol
+        .updateOne({ id: session.id }, { $set: { last_seen_at: new Date(), updated_at: new Date() } })
+        .catch(() => undefined);
 
       req.principal = {
-        userId: authRow.user_id,
-        organizationId: authRow.organization_id,
-        branchId: authRow.branch_id,
-        email: authRow.email,
-        fullName: authRow.full_name,
+        userId: user.id,
+        organizationId: user.organization_id,
+        branchId: user.branch_id,
+        email: user.email,
+        fullName: user.full_name,
         roles,
         permissions,
-        sessionId: authRow.session_id,
-        employeeId: authRow.employee_id ?? null,
+        sessionId: session.id,
+        employeeId: access.employeeId,
         isAdmin,
         isCounselorOnly,
       };
@@ -207,18 +179,24 @@ async function isEmployeeAssignedToStudent(
   employeeId: string | null,
 ): Promise<boolean> {
   if (!employeeId) return false;
-  const row = await queryOne<{ id: string }>(
-    `SELECT s.id
-     FROM students s
-     LEFT JOIN student_assignments sa
-       ON sa.student_id = s.id AND sa.is_active = TRUE
-     WHERE s.id = $1
-       AND s.organization_id = $2
-       AND s.is_archived = FALSE
-       AND (s.assigned_counselor_id = $3 OR sa.employee_id = $3)`,
-    [studentId, organizationId, employeeId],
+  const [studentsCol, assignmentsCol] = await Promise.all([
+    getCollection<{ id: string; assigned_counselor_id: string | null }>(COLLECTIONS.students),
+    getCollection(COLLECTIONS.studentAssignments),
+  ]);
+
+  const student = await studentsCol.findOne(
+    { id: studentId, organization_id: organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, assigned_counselor_id: 1 } },
   );
-  return Boolean(row);
+  if (!student) return false;
+  if (student.assigned_counselor_id === employeeId) return true;
+
+  const assignment = await assignmentsCol.findOne({
+    student_id: studentId,
+    employee_id: employeeId,
+    is_active: true,
+  });
+  return Boolean(assignment);
 }
 
 /**
@@ -240,9 +218,10 @@ export function authorizeStudentAccess(
       const studentId = Array.isArray(rawId) ? rawId[0] : String(rawId || "");
       if (!isUuid(studentId)) throw new NotFoundError("Student not found");
 
-      const student = await queryOne<{ id: string }>(
-        `SELECT id FROM students WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-        [studentId, p.organizationId],
+      const studentsCol = await getCollection<{ id: string }>(COLLECTIONS.students);
+      const student = await studentsCol.findOne(
+        { id: studentId, organization_id: p.organizationId, is_archived: false },
+        { projection: { _id: 0, id: 1 } },
       );
       if (!student) throw new NotFoundError("Student not found");
 
@@ -278,14 +257,14 @@ export function authorizeApplicationAccess(paramName = "id") {
       const appId = Array.isArray(rawId) ? rawId[0] : String(rawId || "");
       if (!isUuid(appId)) throw new NotFoundError("Application not found");
 
-      const appRow = await queryOne<{
+      const appsCol = await getCollection<{
         id: string;
         student_id: string;
         assigned_counselor_id: string | null;
-      }>(
-        `SELECT id, student_id, assigned_counselor_id
-         FROM applications WHERE id = $1 AND organization_id = $2`,
-        [appId, p.organizationId],
+      }>(COLLECTIONS.applications);
+      const appRow = await appsCol.findOne(
+        { id: appId, organization_id: p.organizationId },
+        { projection: { _id: 0, id: 1, student_id: 1, assigned_counselor_id: 1 } },
       );
       if (!appRow) throw new NotFoundError("Application not found");
 
@@ -323,9 +302,10 @@ export function authorizeDocumentAccess(paramName = "documentId") {
       const docId = Array.isArray(rawId) ? rawId[0] : String(rawId || "");
       if (!isUuid(docId)) throw new NotFoundError("Document not found");
 
-      const docRow = await queryOne<{ id: string; student_id: string }>(
-        `SELECT id, student_id FROM documents WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-        [docId, p.organizationId],
+      const docsCol = await getCollection<{ id: string; student_id: string }>(COLLECTIONS.documents);
+      const docRow = await docsCol.findOne(
+        { id: docId, organization_id: p.organizationId, is_archived: false },
+        { projection: { _id: 0, id: 1, student_id: 1 } },
       );
       if (!docRow) throw new NotFoundError("Document not found");
 
@@ -365,9 +345,12 @@ export function authorizePaymentAccess(paramName = "id") {
       const paymentId = Array.isArray(rawId) ? rawId[0] : String(rawId || "");
       if (!isUuid(paymentId)) throw new NotFoundError("Payment not found");
 
-      const payRow = await queryOne<{ id: string; student_id: string }>(
-        `SELECT id, student_id FROM payments WHERE id = $1 AND organization_id = $2`,
-        [paymentId, p.organizationId],
+      const paymentsCol = await getCollection<{ id: string; student_id: string }>(
+        COLLECTIONS.payments,
+      );
+      const payRow = await paymentsCol.findOne(
+        { id: paymentId, organization_id: p.organizationId },
+        { projection: { _id: 0, id: 1, student_id: 1 } },
       );
       if (!payRow) throw new NotFoundError("Payment not found");
 
@@ -410,7 +393,7 @@ export function validateUploadToken() {
         throw new UnauthorizedError("Missing or malformed upload portal token");
       }
       const digest = hashToken(rawToken);
-      const rec = await queryOne<{
+      const tokensCol = await getCollection<{
         id: string;
         organization_id: string;
         student_id: string;
@@ -418,15 +401,11 @@ export function validateUploadToken() {
         scopes: string[];
         max_uploads: number;
         uploads_count: number;
-        expires_at: string;
-        revoked_at: string | null;
-      }>(
-        `SELECT id, organization_id, student_id, allowed_categories, scopes,
-                max_uploads, uploads_count, expires_at, revoked_at
-         FROM document_upload_tokens WHERE token_hash = $1`,
-        [digest],
-      );
+        expires_at: Date | string;
+        revoked_at: Date | string | null;
+      }>(COLLECTIONS.documentUploadTokens);
 
+      const rec = await tokensCol.findOne({ token_hash: digest }, { projection: { _id: 0 } });
       if (!rec || rec.revoked_at) {
         throw new UnauthorizedError("Invalid or revoked upload portal token");
       }
@@ -434,9 +413,10 @@ export function validateUploadToken() {
         throw new UnauthorizedError("Upload portal token expired");
       }
 
-      await query(
-        `UPDATE document_upload_tokens SET last_used_at = NOW(), updated_at = NOW() WHERE id = $1`,
-        [rec.id],
+      const now = new Date();
+      await tokensCol.updateOne(
+        { id: rec.id },
+        { $set: { last_used_at: now, updated_at: now } },
       );
 
       req.portalToken = {

@@ -8,8 +8,9 @@ const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.coerce.number().int().positive().default(5000),
-    DATABASE_URL: z.string().trim().optional(),
-    ALLOW_PGLITE_FALLBACK: z
+    MONGODB_URI: z.string().trim().optional(),
+    MONGODB_DB_NAME: z.string().trim().optional(),
+    ALLOW_MEMORY_MONGO_FALLBACK: z
       .enum(["true", "false"])
       .optional()
       .transform((v) => v === "true"),
@@ -47,11 +48,11 @@ const EnvSchema = z
       });
     }
     if (val.NODE_ENV === "production") {
-      if (!val.DATABASE_URL) {
+      if (!val.MONGODB_URI) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["DATABASE_URL"],
-          message: "DATABASE_URL is required in production.",
+          path: ["MONGODB_URI"],
+          message: "MONGODB_URI is required in production.",
         });
       }
       if (!val.SESSION_SECRET && !val.JWT_SECRET_KEY) {
@@ -80,9 +81,10 @@ export const env = {
   ...parsed,
   isProduction: parsed.NODE_ENV === "production",
   isTest: parsed.NODE_ENV === "test" || isTest,
-  allowPgliteFallback:
+  allowMemoryMongoFallback:
     parsed.NODE_ENV === "test" ||
-    (parsed.NODE_ENV === "development" && (parsed.ALLOW_PGLITE_FALLBACK || !parsed.DATABASE_URL)),
+    (parsed.NODE_ENV === "development" &&
+      (parsed.ALLOW_MEMORY_MONGO_FALLBACK || !parsed.MONGODB_URI)),
   sessionSecret: parsed.SESSION_SECRET ?? parsed.JWT_SECRET_KEY ?? devEphemeralJwt,
   csrfSecret: parsed.CSRF_SECRET_KEY ?? devEphemeralCsrf,
   corsOrigins: parsed.CORS_ORIGIN.split(",")

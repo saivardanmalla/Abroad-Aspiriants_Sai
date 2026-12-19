@@ -5,6 +5,10 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: false
+  mongodb-memory-server: true
+minimumReleaseAgeExclude:
+  - mongodb-memory-server-core@12.1.0
+  - mongodb-memory-server@12.1.0
 overrides:
   tinypool: ">=2.1.2"
   "@vitest/mocker": ">=4.1.12"

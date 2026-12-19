@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { DOCUMENT_CATEGORIES } from "@abroad-aspirants/shared";
-import { query, queryOne, withTransaction } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, stripId, stripIds } from "../repositories/db.js";
 import type { PortalTokenContext, Principal } from "../types/auth.js";
 import {
   createSignedDownloadToken,
@@ -29,25 +29,26 @@ export async function createPortalUploadToken(
   const rawToken = generateOpaqueToken(32);
   const expiresAt = new Date(Date.now() + input.expires_in_hours * 3600 * 1000);
   const id = crypto.randomUUID();
+  const now = new Date();
 
-  await query(
-    `INSERT INTO document_upload_tokens (
-       id, organization_id, student_id, token_hash, allowed_categories,
-       scopes, max_uploads, expires_at, created_by_id
-     )
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9)`,
-    [
-      id,
-      p.organizationId,
-      input.student_id,
-      hashToken(rawToken),
-      JSON.stringify(input.allowed_categories),
-      JSON.stringify(input.scopes),
-      input.max_uploads,
-      expiresAt.toISOString(),
-      p.userId,
-    ],
-  );
+  const col = await getCollection(COLLECTIONS.documentUploadTokens);
+  await col.insertOne({
+    id,
+    organization_id: p.organizationId,
+    student_id: input.student_id,
+    token_hash: hashToken(rawToken),
+    allowed_categories: input.allowed_categories,
+    scopes: input.scopes,
+    max_uploads: input.max_uploads,
+    uploads_count: 0,
+    expires_at: expiresAt,
+    revoked_at: null,
+    revoked_by_id: null,
+    last_used_at: null,
+    created_by_id: p.userId,
+    created_at: now,
+    updated_at: now,
+  });
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -82,25 +83,32 @@ export async function revokePortalUploadToken(
   tokenId: string,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const rec = await queryOne<{ id: string; student_id: string }>(
-    `SELECT id, student_id FROM document_upload_tokens WHERE id = $1 AND organization_id = $2`,
-    [tokenId, p.organizationId],
+  const [tokensCol, studentsCol] = await Promise.all([
+    getCollection<{ id: string; student_id: string }>(COLLECTIONS.documentUploadTokens),
+    getCollection<{ id: string }>(COLLECTIONS.students),
+  ]);
+
+  const rec = await tokensCol.findOne(
+    { id: tokenId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, student_id: 1 } },
   );
   if (!rec) throw new NotFoundError("Upload token not found");
 
   if (p.isCounselorOnly) {
-    const owned = await queryOne<{ id: string }>(
-      `SELECT id FROM students WHERE id = $1 AND organization_id = $2 AND assigned_counselor_id = $3`,
-      [rec.student_id, p.organizationId, p.employeeId],
-    );
+    const owned = await studentsCol.findOne({
+      id: rec.student_id,
+      organization_id: p.organizationId,
+      assigned_counselor_id: p.employeeId,
+    });
     if (!owned) {
       throw new ForbiddenError("Not authorized to revoke this student's upload token");
     }
   }
 
-  await query(
-    `UPDATE document_upload_tokens SET revoked_at = NOW(), revoked_by_id = $1, updated_at = NOW() WHERE id = $2`,
-    [p.userId, rec.id],
+  const now = new Date();
+  await tokensCol.updateOne(
+    { id: rec.id },
+    { $set: { revoked_at: now, revoked_by_id: p.userId, updated_at: now } },
   );
 
   await recordAuditEvent({
@@ -120,24 +128,37 @@ export async function revokePortalUploadToken(
 }
 
 export async function getPortalContext(pt: PortalTokenContext) {
-  const student = await queryOne<{
-    id: string;
-    first_name: string;
-    last_name: string;
-    intake: string;
-  }>(
-    `SELECT id, first_name, last_name, intake FROM students WHERE id = $1 AND organization_id = $2`,
-    [pt.studentId, pt.organizationId],
+  const [studentsCol, docsCol] = await Promise.all([
+    getCollection<{ id: string; first_name: string; last_name: string; intake: string }>(
+      COLLECTIONS.students,
+    ),
+    getCollection(COLLECTIONS.documents),
+  ]);
+
+  const student = await studentsCol.findOne(
+    { id: pt.studentId, organization_id: pt.organizationId },
+    { projection: { _id: 0, id: 1, first_name: 1, last_name: 1, intake: 1 } },
   );
   if (!student) throw new NotFoundError("Student portal target not found");
 
-  const docs = await query(
-    `SELECT id, title, document_type, category, status, current_version, updated_at
-     FROM documents
-     WHERE student_id = $1 AND organization_id = $2 AND is_archived = FALSE
-     ORDER BY created_at DESC`,
-    [pt.studentId, pt.organizationId],
-  );
+  const docs = await docsCol
+    .find(
+      { student_id: pt.studentId, organization_id: pt.organizationId, is_archived: false },
+      {
+        projection: {
+          _id: 0,
+          id: 1,
+          title: 1,
+          document_type: 1,
+          category: 1,
+          status: 1,
+          current_version: 1,
+          updated_at: 1,
+        },
+      },
+    )
+    .sort({ created_at: -1 })
+    .toArray();
 
   return {
     student: {
@@ -147,7 +168,7 @@ export async function getPortalContext(pt: PortalTokenContext) {
     allowed_categories: pt.allowedCategories,
     scopes: pt.scopes,
     remaining_uploads: Math.max(0, pt.maxUploads - pt.uploadsCount),
-    documents: docs,
+    documents: stripIds(docs),
   };
 }
 
@@ -189,44 +210,63 @@ export async function uploadDocumentViaPortal(
 
   writeVaultFile(objectKey, input.buffer);
 
-  await withTransaction(async (tx) => {
-    const tokenUpdate = await tx.queryOne<{ id: string }>(
-      `UPDATE document_upload_tokens
-       SET uploads_count = uploads_count + 1, last_used_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND uploads_count < max_uploads AND revoked_at IS NULL
-       RETURNING id`,
-      [pt.id],
-    );
-    if (!tokenUpdate) {
-      throw new ForbiddenError("Upload limit reached or token revoked");
-    }
+  const [tokensCol, docsCol, versionsCol] = await Promise.all([
+    getCollection(COLLECTIONS.documentUploadTokens),
+    getCollection(COLLECTIONS.documents),
+    getCollection(COLLECTIONS.documentVersions),
+  ]);
 
-    await tx.query(
-      `INSERT INTO documents (
-         id, organization_id, student_id, document_type, category,
-         title, status, current_version, scan_status, quarantine_status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, 'Uploaded', 1, 'Clean', 'Clean')`,
-      [docId, pt.organizationId, pt.studentId, input.documentType, input.category, input.title],
-    );
+  const now = new Date();
+  // Atomic check-and-increment on uploads_count so concurrent uploads cannot exceed max_uploads
+  const tokenUpdate = await tokensCol.findOneAndUpdate(
+    {
+      id: pt.id,
+      revoked_at: null,
+      $expr: { $lt: ["$uploads_count", "$max_uploads"] },
+    },
+    {
+      $inc: { uploads_count: 1 },
+      $set: { last_used_at: now, updated_at: now },
+    },
+    { returnDocument: "after" },
+  );
+  if (!tokenUpdate) {
+    throw new ForbiddenError("Upload limit reached or token revoked");
+  }
 
-    await tx.query(
-      `INSERT INTO document_versions (
-         id, organization_id, document_id, version_number, object_key,
-         file_name, mime_type, size_bytes, sha256_checksum, storage_provider
-       )
-       VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, 'local')`,
-      [
-        versionId,
-        pt.organizationId,
-        docId,
-        objectKey,
-        path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, "_"),
-        normalizedMime,
-        input.buffer.length,
-        sha256,
-      ],
-    );
+  await docsCol.insertOne({
+    id: docId,
+    organization_id: pt.organizationId,
+    student_id: pt.studentId,
+    request_id: null,
+    document_type: input.documentType,
+    category: input.category,
+    title: input.title,
+    status: "Uploaded",
+    current_version: 1,
+    scan_status: "Clean",
+    quarantine_status: "Clean",
+    ocr_status: "Pending",
+    extracted_data: {},
+    is_archived: false,
+    created_at: now,
+    updated_at: now,
+  });
+
+  await versionsCol.insertOne({
+    id: versionId,
+    organization_id: pt.organizationId,
+    document_id: docId,
+    version_number: 1,
+    object_key: objectKey,
+    file_name: path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, "_"),
+    mime_type: normalizedMime,
+    size_bytes: input.buffer.length,
+    sha256_checksum: sha256,
+    storage_provider: "local",
+    uploaded_by_id: null,
+    created_at: now,
+    updated_at: now,
   });
 
   await recordAuditEvent({
@@ -254,32 +294,44 @@ export async function uploadDocumentViaPortal(
 }
 
 export async function listScopedDocuments(p: Principal, studentId?: string) {
-  return withTransaction(async (tx) => {
-    const params: unknown[] = [p.organizationId];
-    let where = `d.organization_id = $1 AND d.is_archived = FALSE`;
-    if (studentId) {
-      params.push(studentId);
-      where += ` AND d.student_id = $${params.length}`;
-    }
-    if (p.isCounselorOnly) {
-      params.push(p.employeeId ?? "00000000-0000-0000-0000-000000000000");
-      where += ` AND s.assigned_counselor_id = $${params.length}`;
-    }
-    return tx.query(
-      `SELECT d.*
-       FROM documents d
-       JOIN students s ON s.id = d.student_id
-       WHERE ${where}
-       ORDER BY d.created_at DESC`,
-      params,
-    );
-  }, p);
+  const [docsCol, studentsCol] = await Promise.all([
+    getCollection(COLLECTIONS.documents),
+    getCollection<{ id: string }>(COLLECTIONS.students),
+  ]);
+
+  const filter: Record<string, unknown> = {
+    organization_id: p.organizationId,
+    is_archived: false,
+  };
+  if (studentId) {
+    filter.student_id = studentId;
+  }
+  if (p.isCounselorOnly) {
+    const empId = p.employeeId ?? "00000000-0000-0000-0000-000000000000";
+    const assignedStudents = await studentsCol
+      .find(
+        { organization_id: p.organizationId, assigned_counselor_id: empId },
+        { projection: { _id: 0, id: 1 } },
+      )
+      .toArray();
+    const studentIds = assignedStudents.map((s) => s.id);
+    if (studentIds.length === 0) return [];
+    if (studentId && !studentIds.includes(studentId)) return [];
+    if (!studentId) filter.student_id = { $in: studentIds };
+  }
+
+  const rows = await docsCol
+    .find(filter, { projection: { _id: 0 } })
+    .sort({ created_at: -1 })
+    .toArray();
+  return stripIds(rows);
 }
 
 export async function issueSignedDownloadUrl(p: Principal, documentId: string) {
-  const doc = await queryOne<{ id: string }>(
-    `SELECT id FROM documents WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-    [documentId, p.organizationId],
+  const docsCol = await getCollection<{ id: string }>(COLLECTIONS.documents);
+  const doc = await docsCol.findOne(
+    { id: documentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1 } },
   );
   if (!doc) throw new NotFoundError("Document not found");
 
@@ -304,22 +356,29 @@ export async function downloadDocumentBySignedToken(rawToken: string) {
     throw new ForbiddenError("Invalid or expired download URL");
   }
 
-  const version = await queryOne<{
-    object_key: string;
-    file_name: string;
-    mime_type: string;
-    quarantine_status: string;
-  }>(
-    `SELECT dv.object_key, dv.file_name, dv.mime_type, d.quarantine_status
-     FROM documents d
-     JOIN document_versions dv ON dv.document_id = d.id AND dv.version_number = d.current_version
-     WHERE d.id = $1 AND d.organization_id = $2 AND d.is_archived = FALSE`,
-    [claims.documentId, claims.organizationId],
+  const [docsCol, versionsCol] = await Promise.all([
+    getCollection<{ id: string; current_version: number; quarantine_status: string }>(
+      COLLECTIONS.documents,
+    ),
+    getCollection<{ object_key: string; file_name: string; mime_type: string }>(
+      COLLECTIONS.documentVersions,
+    ),
+  ]);
+
+  const doc = await docsCol.findOne(
+    { id: claims.documentId, organization_id: claims.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, current_version: 1, quarantine_status: 1 } },
   );
-  if (!version) throw new NotFoundError("Document file not found");
-  if (version.quarantine_status !== "Clean") {
+  if (!doc) throw new NotFoundError("Document file not found");
+  if (doc.quarantine_status !== "Clean") {
     throw new ForbiddenError("Document is quarantined");
   }
+
+  const version = await versionsCol.findOne(
+    { document_id: doc.id, version_number: doc.current_version },
+    { projection: { _id: 0, object_key: 1, file_name: 1, mime_type: 1 } },
+  );
+  if (!version) throw new NotFoundError("Document file not found");
 
   const bytes = readVaultFile(version.object_key);
   return {
@@ -335,30 +394,29 @@ export async function verifyOrRejectDocument(
   input: { decision: "Verified" | "Rejected" | "Resubmission"; notes?: string },
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const doc = await withTransaction(async (tx) => {
-    const updated = await tx.queryOne<{ id: string; status: string }>(
-      `UPDATE documents SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND organization_id = $3 AND is_archived = FALSE
-       RETURNING id, status`,
-      [input.decision, documentId, p.organizationId],
-    );
-    if (!updated) throw new NotFoundError("Document not found");
+  const [docsCol, verifCol] = await Promise.all([
+    getCollection<{ id: string; status: string }>(COLLECTIONS.documents),
+    getCollection(COLLECTIONS.documentVerifications),
+  ]);
 
-    await tx.query(
-      `INSERT INTO document_verifications (id, organization_id, document_id, verifier_id, decision, notes)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [
-        crypto.randomUUID(),
-        p.organizationId,
-        updated.id,
-        p.userId,
-        input.decision,
-        input.notes ?? null,
-      ],
-    );
+  const now = new Date();
+  const updated = await docsCol.findOneAndUpdate(
+    { id: documentId, organization_id: p.organizationId, is_archived: false },
+    { $set: { status: input.decision, updated_at: now } },
+    { returnDocument: "after", projection: { _id: 0, id: 1, status: 1 } },
+  );
+  if (!updated) throw new NotFoundError("Document not found");
 
-    return updated;
-  }, p);
+  await verifCol.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: p.organizationId,
+    document_id: updated.id,
+    verifier_id: p.userId,
+    decision: input.decision,
+    notes: input.notes ?? null,
+    created_at: now,
+    updated_at: now,
+  });
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -367,12 +425,12 @@ export async function verifyOrRejectDocument(
     actorRole: [...p.roles].join(","),
     action: input.decision === "Verified" ? "document.verified" : "document.rejected",
     resourceType: "document",
-    resourceId: doc.id,
+    resourceId: updated.id,
     requestId: meta.requestId,
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
     changedFields: { status: input.decision },
   });
 
-  return doc;
+  return stripId(updated as Record<string, unknown>);
 }

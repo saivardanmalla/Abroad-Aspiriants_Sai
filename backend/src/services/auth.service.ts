@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Response } from "express";
 import { env } from "../config/env.js";
-import { query, queryOne, withTransaction } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, stripIds } from "../repositories/db.js";
 import {
   buildTotpUri,
   createAccessToken,
@@ -58,32 +58,38 @@ export function clearAuthCookies(res: Response) {
 }
 
 export async function loadUserAccess(userId: string, isSuperAdmin: boolean) {
-  const roleRows = await query<{ name: string }>(
-    `SELECT r.name FROM roles r
-     JOIN user_roles ur ON ur.role_id = r.id
-     WHERE ur.user_id = $1`,
-    [userId],
-  );
+  const [userRolesCol, rolesCol, rolePermsCol, permsCol, employeesCol] = await Promise.all([
+    getCollection<{ user_id: string; role_id: string }>(COLLECTIONS.userRoles),
+    getCollection<{ id: string; name: string }>(COLLECTIONS.roles),
+    getCollection<{ role_id: string; permission_id: string }>(COLLECTIONS.rolePermissions),
+    getCollection<{ id: string; code: string }>(COLLECTIONS.permissions),
+    getCollection<{ id: string; user_id: string; is_active: boolean }>(COLLECTIONS.employees),
+  ]);
+
+  const userRoleRows = await userRolesCol.find({ user_id: userId }).toArray();
+  const roleIds = userRoleRows.map((ur) => ur.role_id);
+
+  const [roleRows, rolePermRows, emp] = await Promise.all([
+    roleIds.length > 0 ? rolesCol.find({ id: { $in: roleIds } }).toArray() : Promise.resolve([]),
+    roleIds.length > 0
+      ? rolePermsCol.find({ role_id: { $in: roleIds } }).toArray()
+      : Promise.resolve([]),
+    employeesCol.findOne({ user_id: userId, is_active: true }, { projection: { _id: 0, id: 1 } }),
+  ]);
+
   const roles = roleRows.map((r) => r.name);
   if (isSuperAdmin && !roles.includes("super_admin")) {
     roles.push("super_admin");
   }
 
-  const permRows = await query<{ code: string }>(
-    `SELECT DISTINCT p.code FROM permissions p
-     JOIN role_permissions rp ON rp.permission_id = p.id
-     JOIN user_roles ur ON ur.role_id = rp.role_id
-     WHERE ur.user_id = $1`,
-    [userId],
-  );
-  const emp = await queryOne<{ id: string }>(
-    `SELECT id FROM employees WHERE user_id = $1 AND is_active = TRUE`,
-    [userId],
-  );
+  const permIds = [...new Set(rolePermRows.map((rp) => rp.permission_id))];
+  const permRows =
+    permIds.length > 0 ? await permsCol.find({ id: { $in: permIds } }).toArray() : [];
+  const permissions = [...new Set(permRows.map((p) => p.code))];
 
   return {
     roles: roles.sort(),
-    permissions: permRows.map((p) => p.code).sort(),
+    permissions: permissions.sort(),
     employeeId: emp?.id ?? null,
   };
 }
@@ -97,20 +103,34 @@ async function recordLoginAttempt(input: {
   success: boolean;
   failureReason?: string | null;
 }) {
-  await query(
-    `INSERT INTO login_attempts (id, organization_id, user_id, email, ip_address, user_agent, success, failure_reason)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [
-      crypto.randomUUID(),
-      input.organizationId ?? null,
-      input.userId ?? null,
-      input.email.toLowerCase(),
-      input.ipAddress ?? null,
-      input.userAgent ? input.userAgent.slice(0, 255) : null,
-      input.success,
-      input.failureReason ?? null,
-    ],
-  );
+  const col = await getCollection(COLLECTIONS.loginAttempts);
+  await col.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: input.organizationId ?? null,
+    user_id: input.userId ?? null,
+    email: input.email.toLowerCase(),
+    ip_address: input.ipAddress ?? null,
+    user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
+    success: input.success,
+    failure_reason: input.failureReason ?? null,
+    attempted_at: new Date(),
+  });
+}
+
+interface UserDoc {
+  id: string;
+  organization_id: string;
+  branch_id: string | null;
+  email: string;
+  full_name: string;
+  password_hash: string;
+  is_active: boolean;
+  deactivated_at: Date | string | null;
+  is_super_admin: boolean;
+  mfa_enabled: boolean;
+  mfa_secret: string | null;
+  failed_login_attempts: number;
+  locked_until: Date | string | null;
 }
 
 export async function loginWithPassword(input: {
@@ -123,52 +143,21 @@ export async function loginWithPassword(input: {
   requestId?: string;
 }) {
   const normalizedEmail = input.email.toLowerCase();
-  const user = input.organizationSlug
-    ? await queryOne<{
-        id: string;
-        organization_id: string;
-        branch_id: string | null;
-        email: string;
-        full_name: string;
-        password_hash: string;
-        is_active: boolean;
-        deactivated_at: string | null;
-        is_super_admin: boolean;
-        mfa_enabled: boolean;
-        mfa_secret: string | null;
-        failed_login_attempts: number;
-        locked_until: string | null;
-      }>(
-        `SELECT u.id, u.organization_id, u.branch_id, u.email, u.full_name, u.password_hash,
-                u.is_active, u.deactivated_at, u.is_super_admin, u.mfa_enabled, u.mfa_secret,
-                u.failed_login_attempts, u.locked_until
-         FROM users u
-         JOIN organizations o ON o.id = u.organization_id
-         WHERE u.email = $1 AND o.slug = $2`,
-        [normalizedEmail, input.organizationSlug],
-      )
-    : await queryOne<{
-        id: string;
-        organization_id: string;
-        branch_id: string | null;
-        email: string;
-        full_name: string;
-        password_hash: string;
-        is_active: boolean;
-        deactivated_at: string | null;
-        is_super_admin: boolean;
-        mfa_enabled: boolean;
-        mfa_secret: string | null;
-        failed_login_attempts: number;
-        locked_until: string | null;
-      }>(
-        `SELECT id, organization_id, branch_id, email, full_name, password_hash,
-                is_active, deactivated_at, is_super_admin, mfa_enabled, mfa_secret,
-                failed_login_attempts, locked_until
-         FROM users
-         WHERE email = $1`,
-        [normalizedEmail],
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+
+  let user: UserDoc | null = null;
+  if (input.organizationSlug) {
+    const orgsCol = await getCollection<{ id: string; slug: string }>(COLLECTIONS.organizations);
+    const org = await orgsCol.findOne({ slug: input.organizationSlug });
+    if (org) {
+      user = await usersCol.findOne(
+        { email: normalizedEmail, organization_id: org.id },
+        { projection: { _id: 0 } },
       );
+    }
+  } else {
+    user = await usersCol.findOne({ email: normalizedEmail }, { projection: { _id: 0 } });
+  }
 
   if (!user) {
     await recordLoginAttempt({
@@ -223,16 +212,18 @@ export async function loginWithPassword(input: {
     const nextAttempts = Number(user.failed_login_attempts || 0) + 1;
     const shouldLock = nextAttempts >= env.MAX_FAILED_LOGIN_ATTEMPTS;
     const lockUntil = shouldLock
-      ? new Date(Date.now() + env.ACCOUNT_LOCKOUT_MINUTES * 60 * 1000).toISOString()
+      ? new Date(Date.now() + env.ACCOUNT_LOCKOUT_MINUTES * 60 * 1000)
       : null;
 
-    await query(
-      `UPDATE users
-       SET failed_login_attempts = $1,
-           locked_until = $2,
-           updated_at = NOW()
-       WHERE id = $3`,
-      [nextAttempts, lockUntil, user.id],
+    await usersCol.updateOne(
+      { id: user.id },
+      {
+        $set: {
+          failed_login_attempts: nextAttempts,
+          locked_until: lockUntil,
+          updated_at: new Date(),
+        },
+      },
     );
     await recordLoginAttempt({
       organizationId: user.organization_id,
@@ -292,35 +283,35 @@ export async function loginWithPassword(input: {
   });
   const csrfToken = generateCsrfToken(sessionId);
 
-  await withTransaction(async (tx) => {
-    await tx.query(
-      `UPDATE users
-       SET failed_login_attempts = 0,
-           locked_until = NULL,
-           last_login_at = NOW(),
-           updated_at = NOW()
-       WHERE id = $1`,
-      [user.id],
-    );
-    await tx.query(
-      `INSERT INTO sessions (
-         id, organization_id, user_id, token_hash, refresh_token_hash,
-         token_family, csrf_secret_hash, ip_address, user_agent, expires_at
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        sessionId,
-        user.organization_id,
-        user.id,
-        hashToken(accessToken),
-        hashToken(refreshToken),
-        tokenFamily,
-        hashToken(csrfToken),
-        input.ipAddress ?? null,
-        input.userAgent ? input.userAgent.slice(0, 255) : null,
-        expiresAt.toISOString(),
-      ],
-    );
+  const now = new Date();
+  const sessionsCol = await getCollection(COLLECTIONS.sessions);
+  await usersCol.updateOne(
+    { id: user.id },
+    {
+      $set: {
+        failed_login_attempts: 0,
+        locked_until: null,
+        last_login_at: now,
+        updated_at: now,
+      },
+    },
+  );
+  await sessionsCol.insertOne({
+    id: sessionId,
+    organization_id: user.organization_id,
+    user_id: user.id,
+    token_hash: hashToken(accessToken),
+    refresh_token_hash: hashToken(refreshToken),
+    token_family: tokenFamily,
+    csrf_secret_hash: hashToken(csrfToken),
+    ip_address: input.ipAddress ?? null,
+    user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
+    last_seen_at: now,
+    expires_at: expiresAt,
+    revoked_at: null,
+    revocation_reason: null,
+    created_at: now,
+    updated_at: now,
   });
 
   await recordLoginAttempt({
@@ -385,24 +376,31 @@ export async function rotateRefreshSession(input: {
   }
 
   const digest = hashToken(input.refreshToken);
-  const existing = await queryOne<{
+  const sessionsCol = await getCollection<{
     id: string;
     organization_id: string;
     user_id: string;
     token_family: string;
-    expires_at: string;
-    revoked_at: string | null;
-  }>(
-    `SELECT id, organization_id, user_id, token_family, expires_at, revoked_at FROM sessions WHERE refresh_token_hash = $1`,
-    [digest],
+    expires_at: Date | string;
+    revoked_at: Date | string | null;
+  }>(COLLECTIONS.sessions);
+
+  const existing = await sessionsCol.findOne(
+    { refresh_token_hash: digest },
+    { projection: { _id: 0 } },
   );
 
   if (!existing || existing.revoked_at) {
     if (payload.fam) {
-      await query(
-        `UPDATE sessions SET revoked_at = NOW(), revocation_reason = 'refresh_token_reuse', updated_at = NOW()
-         WHERE token_family = $1 AND revoked_at IS NULL`,
-        [String(payload.fam)],
+      await sessionsCol.updateMany(
+        { token_family: String(payload.fam), revoked_at: null },
+        {
+          $set: {
+            revoked_at: new Date(),
+            revocation_reason: "refresh_token_reuse",
+            updated_at: new Date(),
+          },
+        },
       );
     }
     throw new UnauthorizedError("Refresh token revoked or reused");
@@ -412,18 +410,10 @@ export async function rotateRefreshSession(input: {
     throw new UnauthorizedError("Refresh session expired");
   }
 
-  const user = await queryOne<{
-    id: string;
-    organization_id: string;
-    branch_id: string | null;
-    email: string;
-    full_name: string;
-    is_super_admin: boolean;
-    mfa_enabled: boolean;
-  }>(
-    `SELECT id, organization_id, branch_id, email, full_name, is_super_admin, mfa_enabled
-     FROM users WHERE id = $1 AND is_active = TRUE AND deactivated_at IS NULL`,
-    [existing.user_id],
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+  const user = await usersCol.findOne(
+    { id: existing.user_id, is_active: true, deactivated_at: null },
+    { projection: { _id: 0 } },
   );
   if (!user) {
     throw new UnauthorizedError("User inactive");
@@ -446,31 +436,28 @@ export async function rotateRefreshSession(input: {
   });
   const csrfToken = generateCsrfToken(newSessionId);
 
-  await withTransaction(async (tx) => {
-    await tx.query(
-      `UPDATE sessions SET revoked_at = NOW(), revocation_reason = 'rotated', updated_at = NOW() WHERE id = $1`,
-      [existing.id],
-    );
-    await tx.query(
-      `INSERT INTO sessions (
-         id, organization_id, user_id, token_hash, refresh_token_hash,
-         token_family, csrf_secret_hash, ip_address, user_agent, expires_at
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        newSessionId,
-        user.organization_id,
-        user.id,
-        hashToken(newAccess),
-        hashToken(newRefresh),
-        existing.token_family,
-        hashToken(csrfToken),
-        input.ipAddress ?? null,
-        input.userAgent ? input.userAgent.slice(0, 255) : null,
-        expiresAt.toISOString(),
-      ],
-    );
-  });
+  const now = new Date();
+  await sessionsCol.updateOne(
+    { id: existing.id },
+    { $set: { revoked_at: now, revocation_reason: "rotated", updated_at: now } },
+  );
+  await sessionsCol.insertOne({
+    id: newSessionId,
+    organization_id: user.organization_id,
+    user_id: user.id,
+    token_hash: hashToken(newAccess),
+    refresh_token_hash: hashToken(newRefresh),
+    token_family: existing.token_family,
+    csrf_secret_hash: hashToken(csrfToken),
+    ip_address: input.ipAddress ?? null,
+    user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
+    last_seen_at: now,
+    expires_at: expiresAt,
+    revoked_at: null,
+    revocation_reason: null,
+    created_at: now,
+    updated_at: now,
+  } as never);
 
   return {
     accessToken: newAccess,
@@ -491,18 +478,20 @@ export async function rotateRefreshSession(input: {
 }
 
 export async function revokeSessionById(sessionId: string, userId: string, reason = "logout") {
-  await query(
-    `UPDATE sessions SET revoked_at = NOW(), revocation_reason = $3, updated_at = NOW()
-     WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-    [sessionId, userId, reason],
+  const sessionsCol = await getCollection(COLLECTIONS.sessions);
+  const now = new Date();
+  await sessionsCol.updateOne(
+    { id: sessionId, user_id: userId, revoked_at: null },
+    { $set: { revoked_at: now, revocation_reason: reason, updated_at: now } },
   );
 }
 
 export async function revokeAllUserSessions(userId: string, reason = "security_rotation") {
-  await query(
-    `UPDATE sessions SET revoked_at = NOW(), revocation_reason = $2, updated_at = NOW()
-     WHERE user_id = $1 AND revoked_at IS NULL`,
-    [userId, reason],
+  const sessionsCol = await getCollection(COLLECTIONS.sessions);
+  const now = new Date();
+  await sessionsCol.updateMany(
+    { user_id: userId, revoked_at: null },
+    { $set: { revoked_at: now, revocation_reason: reason, updated_at: now } },
   );
 }
 
@@ -515,9 +504,10 @@ export async function changeUserPassword(input: {
   userAgent?: string;
   requestId?: string;
 }) {
-  const user = await queryOne<{ id: string; email: string; password_hash: string }>(
-    `SELECT id, email, password_hash FROM users WHERE id = $1 AND organization_id = $2`,
-    [input.userId, input.organizationId],
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+  const user = await usersCol.findOne(
+    { id: input.userId, organization_id: input.organizationId },
+    { projection: { _id: 0 } },
   );
   if (!user) throw new NotFoundError("User not found");
 
@@ -527,17 +517,12 @@ export async function changeUserPassword(input: {
   }
 
   const newHash = await hashPassword(input.newPassword);
-  await withTransaction(async (tx) => {
-    await tx.query(
-      `UPDATE users SET password_hash = $1, password_changed_at = NOW(), updated_at = NOW() WHERE id = $2`,
-      [newHash, user.id],
-    );
-    await tx.query(
-      `UPDATE sessions SET revoked_at = NOW(), revocation_reason = 'password_changed', updated_at = NOW()
-       WHERE user_id = $1 AND revoked_at IS NULL`,
-      [user.id],
-    );
-  });
+  const now = new Date();
+  await usersCol.updateOne(
+    { id: user.id },
+    { $set: { password_hash: newHash, password_changed_at: now, updated_at: now } },
+  );
+  await revokeAllUserSessions(user.id, "password_changed");
 
   await recordAuditEvent({
     organizationId: input.organizationId,
@@ -559,37 +544,42 @@ export async function createPasswordResetToken(input: {
   requestId?: string;
 }) {
   const normalizedEmail = input.email.toLowerCase();
-  const user = input.organizationSlug
-    ? await queryOne<{ id: string; organization_id: string; email: string }>(
-        `SELECT u.id, u.organization_id, u.email
-         FROM users u JOIN organizations o ON o.id = u.organization_id
-         WHERE u.email = $1 AND o.slug = $2 AND u.is_active = TRUE`,
-        [normalizedEmail, input.organizationSlug],
-      )
-    : await queryOne<{ id: string; organization_id: string; email: string }>(
-        `SELECT id, organization_id, email FROM users WHERE email = $1 AND is_active = TRUE`,
-        [normalizedEmail],
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+
+  let user: UserDoc | null = null;
+  if (input.organizationSlug) {
+    const orgsCol = await getCollection<{ id: string; slug: string }>(COLLECTIONS.organizations);
+    const org = await orgsCol.findOne({ slug: input.organizationSlug });
+    if (org) {
+      user = await usersCol.findOne(
+        { email: normalizedEmail, organization_id: org.id, is_active: true },
+        { projection: { _id: 0 } },
       );
+    }
+  } else {
+    user = await usersCol.findOne(
+      { email: normalizedEmail, is_active: true },
+      { projection: { _id: 0 } },
+    );
+  }
 
   if (!user) {
-    // Prevent email enumeration
     return { issued: false as const };
   }
 
   const rawToken = generateOpaqueToken(32);
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-  await query(
-    `INSERT INTO password_reset_tokens (id, organization_id, user_id, token_hash, expires_at, created_by_ip)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [
-      crypto.randomUUID(),
-      user.organization_id,
-      user.id,
-      hashToken(rawToken),
-      expiresAt.toISOString(),
-      input.ipAddress ?? null,
-    ],
-  );
+  const resetCol = await getCollection(COLLECTIONS.passwordResetTokens);
+  await resetCol.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: user.organization_id,
+    user_id: user.id,
+    token_hash: hashToken(rawToken),
+    expires_at: expiresAt,
+    used_at: null,
+    created_by_ip: input.ipAddress ?? null,
+    created_at: new Date(),
+  });
 
   await recordAuditEvent({
     organizationId: user.organization_id,
@@ -616,41 +606,37 @@ export async function confirmPasswordReset(input: {
   requestId?: string;
 }) {
   const digest = hashToken(input.token);
-  const rec = await queryOne<{
+  const resetCol = await getCollection<{
     id: string;
     organization_id: string;
     user_id: string;
-    expires_at: string;
-    used_at: string | null;
-  }>(
-    `SELECT id, organization_id, user_id, expires_at, used_at
-     FROM password_reset_tokens WHERE token_hash = $1`,
-    [digest],
-  );
+    expires_at: Date | string;
+    used_at: Date | string | null;
+  }>(COLLECTIONS.passwordResetTokens);
 
+  const rec = await resetCol.findOne({ token_hash: digest }, { projection: { _id: 0 } });
   if (!rec || rec.used_at || new Date(rec.expires_at).getTime() <= Date.now()) {
     throw new BadRequestError("Invalid or expired password reset token");
   }
 
   const newHash = await hashPassword(input.newPassword);
-  await withTransaction(async (tx) => {
-    await tx.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1`, [rec.id]);
-    await tx.query(
-      `UPDATE users
-       SET password_hash = $1,
-           password_changed_at = NOW(),
-           failed_login_attempts = 0,
-           locked_until = NULL,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [newHash, rec.user_id],
-    );
-    await tx.query(
-      `UPDATE sessions SET revoked_at = NOW(), revocation_reason = 'password_reset', updated_at = NOW()
-       WHERE user_id = $1 AND revoked_at IS NULL`,
-      [rec.user_id],
-    );
-  });
+  const now = new Date();
+  await resetCol.updateOne({ id: rec.id }, { $set: { used_at: now } });
+
+  const usersCol = await getCollection(COLLECTIONS.users);
+  await usersCol.updateOne(
+    { id: rec.user_id },
+    {
+      $set: {
+        password_hash: newHash,
+        password_changed_at: now,
+        failed_login_attempts: 0,
+        locked_until: null,
+        updated_at: now,
+      },
+    },
+  );
+  await revokeAllUserSessions(rec.user_id, "password_reset");
 
   await recordAuditEvent({
     organizationId: rec.organization_id,
@@ -665,10 +651,8 @@ export async function confirmPasswordReset(input: {
 
 export async function initiateTotpSetup(userId: string, email: string) {
   const secret = generateTotpSecret();
-  await query(`UPDATE users SET mfa_secret = $1, updated_at = NOW() WHERE id = $2`, [
-    secret,
-    userId,
-  ]);
+  const usersCol = await getCollection(COLLECTIONS.users);
+  await usersCol.updateOne({ id: userId }, { $set: { mfa_secret: secret, updated_at: new Date() } });
   return {
     secret,
     otpauth_uri: buildTotpUri(email, secret),
@@ -676,15 +660,15 @@ export async function initiateTotpSetup(userId: string, email: string) {
 }
 
 export async function verifyAndEnableTotp(userId: string, code: string) {
-  const user = await queryOne<{
-    mfa_secret: string | null;
-    organization_id: string;
-    email: string;
-  }>(`SELECT mfa_secret, organization_id, email FROM users WHERE id = $1`, [userId]);
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+  const user = await usersCol.findOne({ id: userId }, { projection: { _id: 0 } });
   if (!user?.mfa_secret || !verifyTotpCode(user.mfa_secret, code)) {
     throw new BadRequestError("Invalid 2FA verification code");
   }
-  await query(`UPDATE users SET mfa_enabled = TRUE, updated_at = NOW() WHERE id = $1`, [userId]);
+  await usersCol.updateOne(
+    { id: userId },
+    { $set: { mfa_enabled: true, updated_at: new Date() } },
+  );
   await recordAuditEvent({
     organizationId: user.organization_id,
     actorId: userId,
@@ -696,13 +680,11 @@ export async function verifyAndEnableTotp(userId: string, code: string) {
 }
 
 export async function disableTotp(userId: string) {
-  const user = await queryOne<{ organization_id: string; email: string }>(
-    `SELECT organization_id, email FROM users WHERE id = $1`,
-    [userId],
-  );
-  await query(
-    `UPDATE users SET mfa_enabled = FALSE, mfa_secret = NULL, updated_at = NOW() WHERE id = $1`,
-    [userId],
+  const usersCol = await getCollection<UserDoc>(COLLECTIONS.users);
+  const user = await usersCol.findOne({ id: userId }, { projection: { _id: 0 } });
+  await usersCol.updateOne(
+    { id: userId },
+    { $set: { mfa_enabled: false, mfa_secret: null, updated_at: new Date() } },
   );
   if (user) {
     await recordAuditEvent({
@@ -717,12 +699,26 @@ export async function disableTotp(userId: string) {
 }
 
 export async function listUserSessions(userId: string) {
-  return query(
-    `SELECT id, ip_address, user_agent, last_seen_at, expires_at, revoked_at, revocation_reason, created_at
-     FROM sessions
-     WHERE user_id = $1
-     ORDER BY created_at DESC
-     LIMIT 25`,
-    [userId],
-  );
+  const sessionsCol = await getCollection(COLLECTIONS.sessions);
+  const rows = await sessionsCol
+    .find(
+      { user_id: userId },
+      {
+        projection: {
+          _id: 0,
+          id: 1,
+          ip_address: 1,
+          user_agent: 1,
+          last_seen_at: 1,
+          expires_at: 1,
+          revoked_at: 1,
+          revocation_reason: 1,
+          created_at: 1,
+        },
+      },
+    )
+    .sort({ created_at: -1 })
+    .limit(25)
+    .toArray();
+  return stripIds(rows);
 }

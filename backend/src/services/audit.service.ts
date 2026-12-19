@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Request } from "express";
-import { query, type TxClient } from "../repositories/db.js";
+import { COLLECTIONS, getCollection } from "../repositories/db.js";
 import { logger } from "../utils/logger.js";
 
 const SENSITIVE_KEYS = new Set([
@@ -54,32 +54,27 @@ export interface AuditInput {
   metadata?: Record<string, unknown>;
 }
 
-export async function recordAuditEvent(input: AuditInput, tx?: TxClient): Promise<void> {
-  const execQuery = tx ? tx.query.bind(tx) : query;
+export async function recordAuditEvent(input: AuditInput): Promise<void> {
   try {
-    await execQuery(
-      `INSERT INTO audit_logs (
-         id, organization_id, actor_id, actor_email, actor_role,
-         action, resource_type, resource_id, changed_fields,
-         request_id, ip_address, user_agent, metadata_json
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb)`,
-      [
-        crypto.randomUUID(),
-        input.organizationId,
-        input.actorId ?? null,
-        input.actorEmail ?? null,
-        input.actorRole ?? null,
-        input.action,
-        input.resourceType,
-        input.resourceId ?? null,
-        JSON.stringify(redactRecord(input.changedFields)),
-        input.requestId ?? null,
-        input.ipAddress ?? null,
-        input.userAgent ? input.userAgent.slice(0, 255) : null,
-        JSON.stringify(redactRecord(input.metadata)),
-      ],
-    );
+    const col = await getCollection(COLLECTIONS.auditLogs);
+    const now = new Date();
+    await col.insertOne({
+      id: crypto.randomUUID(),
+      organization_id: input.organizationId,
+      actor_id: input.actorId ?? null,
+      actor_email: input.actorEmail ?? null,
+      actor_role: input.actorRole ?? null,
+      action: input.action,
+      resource_type: input.resourceType,
+      resource_id: input.resourceId ?? null,
+      changed_fields: redactRecord(input.changedFields),
+      request_id: input.requestId ?? null,
+      ip_address: input.ipAddress ?? null,
+      user_agent: input.userAgent ? input.userAgent.slice(0, 255) : null,
+      metadata_json: redactRecord(input.metadata),
+      created_at: now,
+      updated_at: now,
+    });
   } catch (err) {
     logger.error({ err, action: input.action }, "Failed to persist audit event");
   }

@@ -1,5 +1,5 @@
 import { Router, type Router as ExpressRouter } from "express";
-import { pingDatabase, queryOne } from "../repositories/db.js";
+import { COLLECTIONS, getDb, pingDatabase } from "../repositories/db.js";
 
 export const healthRouter: ExpressRouter = Router();
 
@@ -14,16 +14,11 @@ healthRouter.get("/ready", async (_req, res) => {
     return;
   }
   try {
-    const schema = await queryOne<{ ready: boolean }>(
-      "SELECT to_regclass('public.users') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL AS ready",
-    );
-    if (!schema?.ready) {
-      res.status(503).json({ status: "degraded", database: "schema_missing" });
-      return;
-    }
+    const db = await getDb();
+    await db.collection(COLLECTIONS.users).findOne({}, { projection: { _id: 1 } });
   } catch {
-    res.status(503).json({ status: "degraded", database: "schema_check_failed" });
+    res.status(503).json({ status: "degraded", database: "check_failed" });
     return;
   }
-  res.json({ status: "ready", database: "ok", timestamp: new Date().toISOString() });
+  res.json({ status: "ready", database: "mongodb", timestamp: new Date().toISOString() });
 });

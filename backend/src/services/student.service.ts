@@ -1,49 +1,51 @@
 import crypto from "node:crypto";
-import { queryOne, withTransaction } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, nextSequence, stripId, stripIds } from "../repositories/db.js";
 import type { Principal } from "../types/auth.js";
 import { BadRequestError, NotFoundError } from "../utils/errors.js";
 import { recordAuditEvent } from "./audit.service.js";
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 export async function listScopedStudents(
   p: Principal,
   opts: { limit: number; offset: number; search?: string },
 ) {
-  return withTransaction(async (tx) => {
-    const params: unknown[] = [p.organizationId];
-    let where = `s.organization_id = $1 AND s.is_archived = FALSE`;
+  const studentsCol = await getCollection(COLLECTIONS.students);
+  const filter: Record<string, unknown> = {
+    organization_id: p.organizationId,
+    is_archived: false,
+  };
 
-    if (p.isCounselorOnly) {
-      params.push(p.employeeId ?? "00000000-0000-0000-0000-000000000000");
-      where += ` AND s.assigned_counselor_id = $${params.length}`;
-    }
-    if (opts.search) {
-      params.push(`%${opts.search}%`);
-      const idx = params.length;
-      where += ` AND (s.first_name ILIKE $${idx} OR s.last_name ILIKE $${idx} OR s.email ILIKE $${idx} OR s.student_code ILIKE $${idx})`;
-    }
+  if (p.isCounselorOnly) {
+    filter.assigned_counselor_id = p.employeeId ?? "00000000-0000-0000-0000-000000000000";
+  }
+  if (opts.search) {
+    const re = new RegExp(escapeRegex(opts.search), "i");
+    filter.$or = [{ first_name: re }, { last_name: re }, { email: re }, { student_code: re }];
+  }
 
-    const countRow = await tx.queryOne<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM students s WHERE ${where}`,
-      params,
-    );
-    params.push(opts.limit, opts.offset);
-    const items = await tx.query(
-      `SELECT s.* FROM students s WHERE ${where} ORDER BY s.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params,
-    );
-    return { items, total: Number(countRow?.cnt || 0), limit: opts.limit, offset: opts.offset };
-  }, p);
+  const [total, items] = await Promise.all([
+    studentsCol.countDocuments(filter),
+    studentsCol
+      .find(filter, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .skip(opts.offset)
+      .limit(opts.limit)
+      .toArray(),
+  ]);
+
+  return { items: stripIds(items), total, limit: opts.limit, offset: opts.offset };
 }
 
 export async function getStudentById(p: Principal, studentId: string) {
-  return withTransaction(
-    (tx) =>
-      tx.queryOne(
-        `SELECT * FROM students WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-        [studentId, p.organizationId],
-      ),
-    p,
+  const studentsCol = await getCollection(COLLECTIONS.students);
+  const doc = await studentsCol.findOne(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0 } },
   );
+  return stripId(doc);
 }
 
 export async function createStudent(
@@ -63,61 +65,65 @@ export async function createStudent(
 ) {
   const counselorId = p.isCounselorOnly ? p.employeeId : (input.assigned_counselor_id ?? null);
   const id = crypto.randomUUID();
+  const prefix =
+    input.intake
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 5) || "STU";
 
-  const row = await withTransaction(async (tx) => {
-    const prefix =
-      input.intake
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, "")
-        .slice(0, 5) || "STU";
-    // Serialize per-(organization, prefix) inside the transaction so concurrent
-    // same-prefix submissions never collide on student_code.
-    await tx.query(
-      `SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))`,
-      [p.organizationId, prefix],
-    );
-    const maxRow = await tx.queryOne<{ max_seq: string | null }>(
-      `SELECT MAX(CAST(SUBSTRING(student_code FROM '_([0-9]+)$') AS INTEGER))::text AS max_seq
-       FROM students
-       WHERE organization_id = $1 AND student_code LIKE $2`,
-      [p.organizationId, `${prefix}_%`],
-    );
-    const nextSeq = Number(maxRow?.max_seq || 0) + 1;
-    const code = `${prefix}_${String(nextSeq).padStart(3, "0")}`;
+  const nextSeq = await nextSequence(`student_code:${p.organizationId}:${prefix}`);
+  const code = `${prefix}_${String(nextSeq).padStart(3, "0")}`;
+  const now = new Date();
 
-    const student = await tx.queryOne(
-      `INSERT INTO students (
-         id, organization_id, branch_id, assigned_counselor_id, student_code,
-         first_name, last_name, email, phone, intake, original_intake, notes, extra_metadata
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12::jsonb)
-       RETURNING *`,
-      [
-        id,
-        p.organizationId,
-        input.branch_id ?? p.branchId,
-        counselorId,
-        code,
-        input.first_name,
-        input.last_name,
-        input.email.toLowerCase(),
-        input.phone,
-        input.intake,
-        input.notes ?? null,
-        JSON.stringify(input.extra_metadata ?? {}),
-      ],
-    );
+  const studentDoc = {
+    id,
+    organization_id: p.organizationId,
+    branch_id: input.branch_id ?? p.branchId,
+    assigned_counselor_id: counselorId,
+    student_code: code,
+    first_name: input.first_name,
+    last_name: input.last_name,
+    email: input.email.toLowerCase(),
+    phone: input.phone,
+    date_of_birth: null,
+    nationality: null,
+    passport_number: null,
+    passport_expiry: null,
+    intake: input.intake,
+    intake_status: "Current Intake Student",
+    original_intake: input.intake,
+    deferred_from_intake: null,
+    next_preferred_intake: null,
+    deferral_date: null,
+    deferral_reason: null,
+    visa_status: "Not Started",
+    notes: input.notes ?? null,
+    extra_metadata: input.extra_metadata ?? {},
+    version: 1,
+    is_archived: false,
+    created_at: now,
+    updated_at: now,
+  };
 
-    if (counselorId) {
-      await tx.query(
-        `INSERT INTO student_assignments (id, organization_id, student_id, employee_id, assigned_by_user_id, is_active)
-         VALUES ($1, $2, $3, $4, $5, TRUE)`,
-        [crypto.randomUUID(), p.organizationId, id, counselorId, p.userId],
-      );
-    }
+  const studentsCol = await getCollection(COLLECTIONS.students);
+  await studentsCol.insertOne({ ...studentDoc });
 
-    return student;
-  }, p);
+  if (counselorId) {
+    const assignmentsCol = await getCollection(COLLECTIONS.studentAssignments);
+    await assignmentsCol.insertOne({
+      id: crypto.randomUUID(),
+      organization_id: p.organizationId,
+      student_id: id,
+      employee_id: counselorId,
+      assigned_by_user_id: p.userId,
+      is_active: true,
+      assigned_at: now,
+      unassigned_at: null,
+      notes: null,
+      created_at: now,
+      updated_at: now,
+    });
+  }
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -132,7 +138,7 @@ export async function createStudent(
     userAgent: meta.userAgent,
   });
 
-  return row;
+  return stripId(studentDoc);
 }
 
 export async function assignStudentCounselor(
@@ -142,48 +148,59 @@ export async function assignStudentCounselor(
   notes: string | undefined,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const emp = await queryOne<{ id: string }>(
-    `SELECT id FROM employees WHERE id = $1 AND organization_id = $2 AND is_active = TRUE`,
-    [employeeId, p.organizationId],
-  );
+  const [employeesCol, studentsCol, assignmentsCol, applicationsCol] = await Promise.all([
+    getCollection(COLLECTIONS.employees),
+    getCollection<{ id: string; assigned_counselor_id: string | null }>(COLLECTIONS.students),
+    getCollection(COLLECTIONS.studentAssignments),
+    getCollection(COLLECTIONS.applications),
+  ]);
+
+  const emp = await employeesCol.findOne({
+    id: employeeId,
+    organization_id: p.organizationId,
+    is_active: true,
+  });
   if (!emp) throw new BadRequestError("Target counselor not found or inactive");
 
-  const updated = await withTransaction(async (tx) => {
-    const existing = await tx.queryOne<{ id: string; assigned_counselor_id: string | null }>(
-      `SELECT id, assigned_counselor_id FROM students WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-      [studentId, p.organizationId],
-    );
-    if (!existing) throw new NotFoundError("Student not found");
+  const existing = await studentsCol.findOne(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, assigned_counselor_id: 1 } },
+  );
+  if (!existing) throw new NotFoundError("Student not found");
 
-    await tx.query(
-      `UPDATE student_assignments
-       SET is_active = FALSE, unassigned_at = NOW(), updated_at = NOW()
-       WHERE student_id = $1 AND is_active = TRUE`,
-      [studentId],
-    );
+  const now = new Date();
+  await assignmentsCol.updateMany(
+    { student_id: studentId, is_active: true },
+    { $set: { is_active: false, unassigned_at: now, updated_at: now } },
+  );
 
-    await tx.query(
-      `INSERT INTO student_assignments (id, organization_id, student_id, employee_id, assigned_by_user_id, is_active, notes)
-       VALUES ($1, $2, $3, $4, $5, TRUE, $6)`,
-      [crypto.randomUUID(), p.organizationId, studentId, employeeId, p.userId, notes ?? null],
-    );
+  await assignmentsCol.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: p.organizationId,
+    student_id: studentId,
+    employee_id: employeeId,
+    assigned_by_user_id: p.userId,
+    is_active: true,
+    assigned_at: now,
+    unassigned_at: null,
+    notes: notes ?? null,
+    created_at: now,
+    updated_at: now,
+  });
 
-    const row = await tx.queryOne(
-      `UPDATE students
-       SET assigned_counselor_id = $1, version = version + 1, updated_at = NOW()
-       WHERE id = $2 AND organization_id = $3
-       RETURNING *`,
-      [employeeId, studentId, p.organizationId],
-    );
+  const updatedRow = await studentsCol.findOneAndUpdate(
+    { id: studentId, organization_id: p.organizationId },
+    {
+      $set: { assigned_counselor_id: employeeId, updated_at: now },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after", projection: { _id: 0 } },
+  );
 
-    await tx.query(
-      `UPDATE applications SET assigned_counselor_id = $1, updated_at = NOW()
-       WHERE student_id = $2 AND organization_id = $3`,
-      [employeeId, studentId, p.organizationId],
-    );
-
-    return { row, previousCounselorId: existing.assigned_counselor_id };
-  }, p);
+  await applicationsCol.updateMany(
+    { student_id: studentId, organization_id: p.organizationId },
+    { $set: { assigned_counselor_id: employeeId, updated_at: now } },
+  );
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -197,12 +214,12 @@ export async function assignStudentCounselor(
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
     changedFields: {
-      previous_counselor_id: updated.previousCounselorId,
+      previous_counselor_id: existing.assigned_counselor_id,
       assigned_counselor_id: employeeId,
     },
   });
 
-  return updated.row;
+  return stripId(updatedRow as Record<string, unknown> | null);
 }
 
 export async function updateStudent(
@@ -221,46 +238,36 @@ export async function updateStudent(
   },
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const row = await withTransaction(async (tx) => {
-    const existing = await tx.queryOne<{ id: string }>(
-      `SELECT id FROM students WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-      [studentId, p.organizationId],
-    );
-    if (!existing) throw new NotFoundError("Student not found");
+  const studentsCol = await getCollection<{ id: string; extra_metadata?: Record<string, unknown> }>(
+    COLLECTIONS.students,
+  );
+  const existing = await studentsCol.findOne(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, extra_metadata: 1 } },
+  );
+  if (!existing) throw new NotFoundError("Student not found");
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const pushField = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
+  const setFields: Record<string, unknown> = { updated_at: new Date() };
+  if (input.first_name !== undefined) setFields.first_name = input.first_name;
+  if (input.last_name !== undefined) setFields.last_name = input.last_name;
+  if (input.email !== undefined) setFields.email = input.email.toLowerCase();
+  if (input.phone !== undefined) setFields.phone = input.phone;
+  if (input.intake !== undefined) setFields.intake = input.intake;
+  if (input.intake_status !== undefined) setFields.intake_status = input.intake_status;
+  if (input.visa_status !== undefined) setFields.visa_status = input.visa_status;
+  if (input.notes !== undefined) setFields.notes = input.notes;
+  if (input.extra_metadata !== undefined) {
+    setFields.extra_metadata = {
+      ...(existing.extra_metadata ?? {}),
+      ...input.extra_metadata,
     };
+  }
 
-    if (input.first_name !== undefined) pushField("first_name", input.first_name);
-    if (input.last_name !== undefined) pushField("last_name", input.last_name);
-    if (input.email !== undefined) pushField("email", input.email.toLowerCase());
-    if (input.phone !== undefined) pushField("phone", input.phone);
-    if (input.intake !== undefined) pushField("intake", input.intake);
-    if (input.intake_status !== undefined) pushField("intake_status", input.intake_status);
-    if (input.visa_status !== undefined) pushField("visa_status", input.visa_status);
-    if (input.notes !== undefined) pushField("notes", input.notes);
-    if (input.extra_metadata !== undefined) {
-      params.push(JSON.stringify(input.extra_metadata));
-      sets.push(
-        `extra_metadata = COALESCE(extra_metadata, '{}'::jsonb) || $${params.length}::jsonb`,
-      );
-    }
-
-    sets.push(`version = version + 1`, `updated_at = NOW()`);
-    params.push(studentId, p.organizationId);
-
-    return tx.queryOne(
-      `UPDATE students
-       SET ${sets.join(", ")}
-       WHERE id = $${params.length - 1} AND organization_id = $${params.length} AND is_archived = FALSE
-       RETURNING *`,
-      params,
-    );
-  }, p);
+  const row = await studentsCol.findOneAndUpdate(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { $set: setFields, $inc: { version: 1 } },
+    { returnDocument: "after", projection: { _id: 0 } },
+  );
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -276,7 +283,7 @@ export async function updateStudent(
     userAgent: meta.userAgent,
   });
 
-  return row;
+  return stripId(row as Record<string, unknown> | null);
 }
 
 export async function archiveStudent(
@@ -284,17 +291,16 @@ export async function archiveStudent(
   studentId: string,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const archived = await withTransaction(async (tx) => {
-    const row = await tx.queryOne(
-      `UPDATE students
-       SET is_archived = TRUE, version = version + 1, updated_at = NOW()
-       WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE
-       RETURNING id, student_code, is_archived`,
-      [studentId, p.organizationId],
-    );
-    if (!row) throw new NotFoundError("Student not found");
-    return row;
-  }, p);
+  const studentsCol = await getCollection(COLLECTIONS.students);
+  const row = await studentsCol.findOneAndUpdate(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { $set: { is_archived: true, updated_at: new Date() }, $inc: { version: 1 } },
+    {
+      returnDocument: "after",
+      projection: { _id: 0, id: 1, student_code: 1, is_archived: 1 },
+    },
+  );
+  if (!row) throw new NotFoundError("Student not found");
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -309,7 +315,7 @@ export async function archiveStudent(
     userAgent: meta.userAgent,
   });
 
-  return archived;
+  return stripId(row);
 }
 
 export async function deferStudentIntake(
@@ -322,55 +328,47 @@ export async function deferStudentIntake(
   },
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const updated = await withTransaction(async (tx) => {
-    const student = await tx.queryOne<{ id: string; intake: string }>(
-      `SELECT id, intake FROM students WHERE id = $1 AND organization_id = $2 AND is_archived = FALSE`,
-      [studentId, p.organizationId],
-    );
-    if (!student) throw new NotFoundError("Student not found");
+  const [studentsCol, deferralCol] = await Promise.all([
+    getCollection<{ id: string; intake: string }>(COLLECTIONS.students),
+    getCollection(COLLECTIONS.studentDeferralEvents),
+  ]);
 
-    const row = await tx.queryOne(
-      `UPDATE students
-       SET deferred_from_intake = $1,
-           next_preferred_intake = $2,
-           intake = $2,
-           intake_status = 'Deferred Student',
-           deferral_date = $3::date,
-           deferral_reason = $4,
-           version = version + 1,
-           updated_at = NOW()
-       WHERE id = $5 AND organization_id = $6
-       RETURNING *`,
-      [
-        student.intake,
-        input.next_preferred_intake,
-        input.deferral_date,
-        input.deferral_reason ?? null,
-        student.id,
-        p.organizationId,
-      ],
-    );
+  const student = await studentsCol.findOne(
+    { id: studentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, intake: 1 } },
+  );
+  if (!student) throw new NotFoundError("Student not found");
 
-    await tx.query(
-      `INSERT INTO student_deferral_events (
-         id, organization_id, student_id, deferred_from_intake,
-         next_preferred_intake, deferral_date, deferral_reason, recorded_by_id
-       )
-       VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8)`,
-      [
-        crypto.randomUUID(),
-        p.organizationId,
-        student.id,
-        student.intake,
-        input.next_preferred_intake,
-        input.deferral_date,
-        input.deferral_reason ?? null,
-        p.userId,
-      ],
-    );
+  const now = new Date();
+  const row = await studentsCol.findOneAndUpdate(
+    { id: student.id, organization_id: p.organizationId },
+    {
+      $set: {
+        deferred_from_intake: student.intake,
+        next_preferred_intake: input.next_preferred_intake,
+        intake: input.next_preferred_intake,
+        intake_status: "Deferred Student",
+        deferral_date: input.deferral_date,
+        deferral_reason: input.deferral_reason ?? null,
+        updated_at: now,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after", projection: { _id: 0 } },
+  );
 
-    return { row, previousIntake: student.intake };
-  }, p);
+  await deferralCol.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: p.organizationId,
+    student_id: student.id,
+    deferred_from_intake: student.intake,
+    next_preferred_intake: input.next_preferred_intake,
+    deferral_date: input.deferral_date,
+    deferral_reason: input.deferral_reason ?? null,
+    recorded_by_id: p.userId,
+    created_at: now,
+    updated_at: now,
+  });
 
   await recordAuditEvent({
     organizationId: p.organizationId,
@@ -384,10 +382,10 @@ export async function deferStudentIntake(
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
     changedFields: {
-      deferred_from: updated.previousIntake,
+      deferred_from: student.intake,
       next_preferred_intake: input.next_preferred_intake,
     },
   });
 
-  return updated.row;
+  return stripId(row as Record<string, unknown> | null);
 }

@@ -2,7 +2,7 @@ import { Router, type Router as ExpressRouter } from "express";
 import { z } from "zod";
 import { authenticate, authorizePermission, authorizeRole } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
-import { query, queryOne } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, stripId } from "../repositories/db.js";
 import { auditContextFromReq, recordAuditEvent } from "../services/audit.service.js";
 import { getScopedDashboard, listAuditLogs } from "../services/crm.service.js";
 
@@ -77,10 +77,12 @@ analyticsRouter.get(
   authorizePermission("settings.manage"),
   async (req, res, next) => {
     try {
-      const row = await queryOne(`SELECT * FROM organization_settings WHERE organization_id = $1`, [
-        req.principal!.organizationId,
-      ]);
-      res.json(row ?? {});
+      const col = await getCollection(COLLECTIONS.organizationSettings);
+      const row = await col.findOne(
+        { organization_id: req.principal!.organizationId },
+        { projection: { _id: 0 } },
+      );
+      res.json(stripId(row) ?? {});
     } catch (err) {
       next(err);
     }
@@ -101,21 +103,24 @@ analyticsRouter.put(
   async (req, res, next) => {
     try {
       const orgId = req.principal!.organizationId;
-      const updated = await query(
-        `UPDATE organization_settings
-         SET default_currency = COALESCE($1, default_currency),
-             timezone = COALESCE($2, timezone),
-             retention_days = COALESCE($3, retention_days),
-             updated_at = NOW()
-         WHERE organization_id = $4
-         RETURNING *`,
-        [
-          req.body.default_currency ?? null,
-          req.body.timezone ?? null,
-          req.body.retention_days ?? null,
-          orgId,
-        ],
+      const setFields: Record<string, unknown> = { updated_at: new Date() };
+      if (req.body.default_currency !== undefined) {
+        setFields.default_currency = req.body.default_currency;
+      }
+      if (req.body.timezone !== undefined) {
+        setFields.timezone = req.body.timezone;
+      }
+      if (req.body.retention_days !== undefined) {
+        setFields.retention_days = req.body.retention_days;
+      }
+
+      const col = await getCollection(COLLECTIONS.organizationSettings);
+      const updated = await col.findOneAndUpdate(
+        { organization_id: orgId },
+        { $set: setFields },
+        { returnDocument: "after", projection: { _id: 0 } },
       );
+
       await recordAuditEvent({
         ...auditContextFromReq(req),
         action: "settings.updated",
@@ -123,7 +128,7 @@ analyticsRouter.put(
         resourceId: orgId,
         changedFields: req.body,
       });
-      res.json(updated[0] ?? {});
+      res.json(stripId(updated) ?? {});
     } catch (err) {
       next(err);
     }

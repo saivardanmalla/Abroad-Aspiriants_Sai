@@ -2,7 +2,7 @@ import { Router, type Router as ExpressRouter } from "express";
 import { z } from "zod";
 import { authenticate, authorizePermission, authorizeRole } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
-import { query } from "../repositories/db.js";
+import { COLLECTIONS, getCollection, stripIds } from "../repositories/db.js";
 import {
   createEmployeeWithAccess,
   listEmployees,
@@ -93,15 +93,16 @@ employeesRouter.patch(
 employeesRouter.get("/tasks", authorizePermission("dashboard.view"), async (req, res, next) => {
   try {
     const p = req.principal!;
-    const rows = p.isCounselorOnly
-      ? await query(
-          `SELECT * FROM tasks WHERE organization_id = $1 AND assignee_id = $2 ORDER BY created_at DESC`,
-          [p.organizationId, p.employeeId],
-        )
-      : await query(`SELECT * FROM tasks WHERE organization_id = $1 ORDER BY created_at DESC`, [
-          p.organizationId,
-        ]);
-    res.json(rows);
+    const tasksCol = await getCollection(COLLECTIONS.tasks);
+    const filter: Record<string, unknown> = { organization_id: p.organizationId };
+    if (p.isCounselorOnly) {
+      filter.assignee_id = p.employeeId;
+    }
+    const rows = await tasksCol
+      .find(filter, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .toArray();
+    res.json(stripIds(rows));
   } catch (err) {
     next(err);
   }

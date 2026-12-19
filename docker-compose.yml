@@ -1,16 +1,14 @@
 services:
-  postgres:
-    image: postgres:16-alpine
+  mongo:
+    image: mongo:7
     environment:
-      POSTGRES_DB: abroad_aspirants
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres_dev_password
+      MONGO_INITDB_DATABASE: abroad_aspirants
     ports:
-      - "5432:5432"
+      - "27017:27017"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mongodata:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -22,7 +20,8 @@ services:
     environment:
       NODE_ENV: development
       PORT: 8000
-      DATABASE_URL: postgresql://postgres:postgres_dev_password@postgres:5432/abroad_aspirants
+      MONGODB_URI: mongodb://mongo:27017/abroad_aspirants
+      MONGODB_DB_NAME: abroad_aspirants
       SESSION_SECRET: change-me-in-production-at-least-32-characters-long
       JWT_SECRET_KEY: change-me-in-production-at-least-32-characters-long
       CSRF_SECRET_KEY: change-me-csrf-in-production-at-least-32-chars
@@ -31,8 +30,8 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
+      mongo:
         condition: service_healthy
 
 volumes:
-  pgdata:
+  mongodata:

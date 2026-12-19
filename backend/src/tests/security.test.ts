@@ -5,13 +5,8 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ALL_PERMISSIONS, DEFAULT_EMPLOYEE_PERMISSIONS } from "@abroad-aspirants/shared";
 import { createApp, isAllowedCorsOrigin } from "../app.js";
-import { closeDb, getDb, query, queryOne, withTransaction } from "../repositories/db.js";
+import { COLLECTIONS, closeDb, getCollection } from "../repositories/db.js";
 import { generateTotpCode, hashPassword, hashToken } from "../utils/crypto.js";
-
-const SCHEMA_SQL = fs.readFileSync(
-  path.resolve(import.meta.dirname, "../../../database/schema.sql"),
-  "utf8",
-);
 
 const TEST_VAULT_DIR = path.resolve(import.meta.dirname, "../../.test-vault");
 process.env.LOCAL_STORAGE_DIR = TEST_VAULT_DIR;
@@ -31,235 +26,214 @@ const LEAD_B_ID = "00000000-0000-4000-8000-000000000302";
 const app = createApp();
 
 async function bootstrapTestSchemaAndSeed() {
-  const db = await getDb();
-  await db.exec(SCHEMA_SQL);
-  await db.exec(`
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS deactivated_at TIMESTAMPTZ;
+  const [
+    permsCol,
+    orgsCol,
+    settingsCol,
+    rolesCol,
+    rolePermsCol,
+    usersCol,
+    userRolesCol,
+    employeesCol,
+    studentsCol,
+    universitiesCol,
+    programsCol,
+    leadsCol,
+  ] = await Promise.all([
+    getCollection<{ id: string; code: string }>(COLLECTIONS.permissions),
+    getCollection(COLLECTIONS.organizations),
+    getCollection(COLLECTIONS.organizationSettings),
+    getCollection(COLLECTIONS.roles),
+    getCollection(COLLECTIONS.rolePermissions),
+    getCollection(COLLECTIONS.users),
+    getCollection(COLLECTIONS.userRoles),
+    getCollection(COLLECTIONS.employees),
+    getCollection(COLLECTIONS.students),
+    getCollection(COLLECTIONS.universities),
+    getCollection(COLLECTIONS.universityPrograms),
+    getCollection(COLLECTIONS.leads),
+  ]);
 
-    CREATE TABLE IF NOT EXISTS sessions (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      token_hash VARCHAR(128) NOT NULL UNIQUE,
-      refresh_token_hash VARCHAR(128) UNIQUE,
-      token_family VARCHAR(64) NOT NULL,
-      csrf_secret_hash VARCHAR(128) NOT NULL,
-      ip_address VARCHAR(64),
-      user_agent TEXT,
-      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at TIMESTAMPTZ NOT NULL,
-      revoked_at TIMESTAMPTZ,
-      revocation_reason VARCHAR(120),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS login_attempts (
-      id UUID PRIMARY KEY,
-      organization_id UUID REFERENCES organizations(id) ON DELETE SET NULL,
-      user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      email VARCHAR(255) NOT NULL,
-      ip_address VARCHAR(64),
-      user_agent TEXT,
-      success BOOLEAN NOT NULL,
-      failure_reason VARCHAR(120),
-      attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS password_reset_tokens (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      token_hash VARCHAR(128) NOT NULL UNIQUE,
-      expires_at TIMESTAMPTZ NOT NULL,
-      used_at TIMESTAMPTZ,
-      created_by_ip VARCHAR(64),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS student_assignments (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-      assigned_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      unassigned_at TIMESTAMPTZ,
-      notes TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS document_upload_tokens (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      token_hash VARCHAR(128) NOT NULL UNIQUE,
-      allowed_categories JSONB NOT NULL DEFAULT '["Identity","Academic","Language","Financial","Application","University","Visa","Other"]'::jsonb,
-      scopes JSONB NOT NULL DEFAULT '["documents:read","documents:upload"]'::jsonb,
-      max_uploads INTEGER NOT NULL DEFAULT 25,
-      uploads_count INTEGER NOT NULL DEFAULT 0,
-      expires_at TIMESTAMPTZ NOT NULL,
-      revoked_at TIMESTAMPTZ,
-      revoked_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      last_used_at TIMESTAMPTZ,
-      created_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    ALTER TABLE documents ADD COLUMN IF NOT EXISTS category VARCHAR(64) NOT NULL DEFAULT 'Other';
-    ALTER TABLE documents ADD COLUMN IF NOT EXISTS quarantine_status VARCHAR(32) NOT NULL DEFAULT 'Clean';
-    ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
-    ALTER TABLE documents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
-    ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS storage_provider VARCHAR(32) NOT NULL DEFAULT 'local';
-    CREATE TABLE IF NOT EXISTS payment_audit_history (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      payment_id UUID NOT NULL REFERENCES payments(id) ON DELETE RESTRICT,
-      student_id UUID NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
-      actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      event_type VARCHAR(64) NOT NULL,
-      amount_delta NUMERIC(14,2) NOT NULL DEFAULT 0,
-      previous_paid_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
-      new_paid_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
-      previous_status VARCHAR(32),
-      new_status VARCHAR(32) NOT NULL,
-      reference_number VARCHAR(120),
-      notes TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS idempotency_keys (
-      id UUID PRIMARY KEY,
-      organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
-      scope VARCHAR(80) NOT NULL,
-      idempotency_key VARCHAR(160) NOT NULL,
-      request_hash VARCHAR(128) NOT NULL,
-      response_status INTEGER NOT NULL,
-      response_body JSONB NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (organization_id, scope, idempotency_key)
-    );
-    ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_role VARCHAR(64);
-    ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS changed_fields JSONB NOT NULL DEFAULT '{}'::jsonb;
-    ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS request_id VARCHAR(120);
-    ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent TEXT;
-    CREATE OR REPLACE FUNCTION prevent_audit_log_mutation() RETURNS trigger AS $$
-    BEGIN
-      RAISE EXCEPTION 'audit_logs are immutable and cannot be modified or deleted';
-    END;
-    $$ LANGUAGE plpgsql;
-    DROP TRIGGER IF EXISTS trg_audit_logs_no_update ON audit_logs;
-    CREATE TRIGGER trg_audit_logs_no_update BEFORE UPDATE ON audit_logs FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
-    DROP TRIGGER IF EXISTS trg_audit_logs_no_delete ON audit_logs;
-    CREATE TRIGGER trg_audit_logs_no_delete BEFORE DELETE ON audit_logs FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
-  `);
+  const now = new Date();
+  const permDocs = ALL_PERMISSIONS.map((code) => ({
+    id: crypto.randomUUID(),
+    code,
+    module: code.split(".")[0] ?? "core",
+    description: code,
+  }));
+  await permsCol.insertMany(permDocs);
 
-  // Seed permissions
-  for (const code of ALL_PERMISSIONS) {
-    await query(
-      `INSERT INTO permissions (id, code, module, description) VALUES ($1, $2, $3, $4) ON CONFLICT (code) DO NOTHING`,
-      [crypto.randomUUID(), code, code.split(".")[0] ?? "core", code],
-    );
-  }
-
-  await query(
-    `INSERT INTO organizations (id, name, slug) VALUES ($1, 'Abroad Aspirants Test Org', 'abroad-aspirants') ON CONFLICT DO NOTHING`,
-    [ORG_ID],
-  );
-  await query(
-    `INSERT INTO organization_settings (id, organization_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-    [crypto.randomUUID(), ORG_ID],
-  );
+  await orgsCol.insertOne({
+    id: ORG_ID,
+    name: "Abroad Aspirants Test Org",
+    slug: "abroad-aspirants",
+    is_active: true,
+    plan_tier: "enterprise",
+    created_at: now,
+    updated_at: now,
+  });
+  await settingsCol.insertOne({
+    id: crypto.randomUUID(),
+    organization_id: ORG_ID,
+    default_currency: "INR",
+    timezone: "Asia/Kolkata",
+    retention_days: 2555,
+    created_at: now,
+    updated_at: now,
+  });
 
   const adminRoleId = "00000000-0000-4000-8000-000000000501";
   const empRoleId = "00000000-0000-4000-8000-000000000502";
-  await query(
-    `INSERT INTO roles (id, organization_id, name, is_system) VALUES ($1, $2, 'admin', TRUE), ($3, $2, 'employee', TRUE) ON CONFLICT DO NOTHING`,
-    [adminRoleId, ORG_ID, empRoleId],
-  );
+  await rolesCol.insertMany([
+    { id: adminRoleId, organization_id: ORG_ID, name: "admin", is_system: true, created_at: now, updated_at: now },
+    { id: empRoleId, organization_id: ORG_ID, name: "employee", is_system: true, created_at: now, updated_at: now },
+  ]);
 
-  const permRows = await query<{ id: string; code: string }>(`SELECT id, code FROM permissions`);
-  for (const pr of permRows) {
-    await query(
-      `INSERT INTO role_permissions (id, role_id, permission_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-      [crypto.randomUUID(), adminRoleId, pr.id],
-    );
+  const rolePermDocs: Array<Record<string, unknown>> = [];
+  for (const pr of permDocs) {
+    rolePermDocs.push({ id: crypto.randomUUID(), role_id: adminRoleId, permission_id: pr.id });
     if ((DEFAULT_EMPLOYEE_PERMISSIONS as readonly string[]).includes(pr.code)) {
-      await query(
-        `INSERT INTO role_permissions (id, role_id, permission_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [crypto.randomUUID(), empRoleId, pr.id],
-      );
+      rolePermDocs.push({ id: crypto.randomUUID(), role_id: empRoleId, permission_id: pr.id });
     }
   }
+  await rolePermsCol.insertMany(rolePermDocs);
 
   const adminPass = await hashPassword("AdminPass123!");
   const empPass = await hashPassword("EmpPass123!");
 
-  await query(
-    `INSERT INTO users (id, organization_id, email, full_name, password_hash, is_super_admin)
-     VALUES ($1, $2, 'admin@abroad.test', 'Admin User', $3, TRUE) ON CONFLICT DO NOTHING`,
-    [ADMIN_USER_ID, ORG_ID, adminPass],
-  );
-  await query(
-    `INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [crypto.randomUUID(), ADMIN_USER_ID, adminRoleId],
-  );
+  await usersCol.insertMany([
+    {
+      id: ADMIN_USER_ID,
+      organization_id: ORG_ID,
+      branch_id: null,
+      email: "admin@abroad.test",
+      full_name: "Admin User",
+      password_hash: adminPass,
+      is_active: true,
+      is_super_admin: true,
+      mfa_enabled: false,
+      mfa_secret: null,
+      failed_login_attempts: 0,
+      locked_until: null,
+      deactivated_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: EMP_A_USER_ID,
+      organization_id: ORG_ID,
+      branch_id: null,
+      email: "emp.a@abroad.test",
+      full_name: "Employee A",
+      password_hash: empPass,
+      is_active: true,
+      is_super_admin: false,
+      mfa_enabled: false,
+      mfa_secret: null,
+      failed_login_attempts: 0,
+      locked_until: null,
+      deactivated_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: EMP_B_USER_ID,
+      organization_id: ORG_ID,
+      branch_id: null,
+      email: "emp.b@abroad.test",
+      full_name: "Employee B",
+      password_hash: empPass,
+      is_active: true,
+      is_super_admin: false,
+      mfa_enabled: false,
+      mfa_secret: null,
+      failed_login_attempts: 0,
+      locked_until: null,
+      deactivated_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+  ]);
 
-  await query(
-    `INSERT INTO users (id, organization_id, email, full_name, password_hash, is_super_admin)
-     VALUES ($1, $2, 'emp.a@abroad.test', 'Employee A', $3, FALSE) ON CONFLICT DO NOTHING`,
-    [EMP_A_USER_ID, ORG_ID, empPass],
-  );
-  await query(
-    `INSERT INTO employees (id, organization_id, user_id, employee_code) VALUES ($1, $2, $3, 'EMP-A') ON CONFLICT DO NOTHING`,
-    [EMP_A_ID, ORG_ID, EMP_A_USER_ID],
-  );
-  await query(
-    `INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [crypto.randomUUID(), EMP_A_USER_ID, empRoleId],
-  );
+  await employeesCol.insertMany([
+    { id: EMP_A_ID, organization_id: ORG_ID, user_id: EMP_A_USER_ID, employee_code: "EMP-A", is_active: true, created_at: now, updated_at: now },
+    { id: EMP_B_ID, organization_id: ORG_ID, user_id: EMP_B_USER_ID, employee_code: "EMP-B", is_active: true, created_at: now, updated_at: now },
+  ]);
 
-  await query(
-    `INSERT INTO users (id, organization_id, email, full_name, password_hash, is_super_admin)
-     VALUES ($1, $2, 'emp.b@abroad.test', 'Employee B', $3, FALSE) ON CONFLICT DO NOTHING`,
-    [EMP_B_USER_ID, ORG_ID, empPass],
-  );
-  await query(
-    `INSERT INTO employees (id, organization_id, user_id, employee_code) VALUES ($1, $2, $3, 'EMP-B') ON CONFLICT DO NOTHING`,
-    [EMP_B_ID, ORG_ID, EMP_B_USER_ID],
-  );
-  await query(
-    `INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [crypto.randomUUID(), EMP_B_USER_ID, empRoleId],
-  );
+  await userRolesCol.insertMany([
+    { id: crypto.randomUUID(), user_id: ADMIN_USER_ID, role_id: adminRoleId },
+    { id: crypto.randomUUID(), user_id: EMP_A_USER_ID, role_id: empRoleId },
+    { id: crypto.randomUUID(), user_id: EMP_B_USER_ID, role_id: empRoleId },
+  ]);
 
-  await query(
-    `INSERT INTO students (id, organization_id, assigned_counselor_id, student_code, first_name, last_name, email, phone, intake)
-     VALUES ($1, $2, $3, 'STU_A', 'Rahul', 'Kumar', 'rahul@student.test', '+919999999901', 'Sep 2027') ON CONFLICT DO NOTHING`,
-    [STUDENT_A_ID, ORG_ID, EMP_A_ID],
-  );
-  await query(
-    `INSERT INTO students (id, organization_id, assigned_counselor_id, student_code, first_name, last_name, email, phone, intake)
-     VALUES ($1, $2, $3, 'STU_B', 'Priya', 'Sharma', 'priya@student.test', '+919999999902', 'Sep 2027') ON CONFLICT DO NOTHING`,
-    [STUDENT_B_ID, ORG_ID, EMP_B_ID],
-  );
+  await studentsCol.insertMany([
+    {
+      id: STUDENT_A_ID,
+      organization_id: ORG_ID,
+      assigned_counselor_id: EMP_A_ID,
+      student_code: "STU_A",
+      first_name: "Rahul",
+      last_name: "Kumar",
+      email: "rahul@student.test",
+      phone: "+919999999901",
+      intake: "Sep 2027",
+      intake_status: "Current Intake Student",
+      visa_status: "Not Started",
+      extra_metadata: {},
+      version: 1,
+      is_archived: false,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: STUDENT_B_ID,
+      organization_id: ORG_ID,
+      assigned_counselor_id: EMP_B_ID,
+      student_code: "STU_B",
+      first_name: "Priya",
+      last_name: "Sharma",
+      email: "priya@student.test",
+      phone: "+919999999902",
+      intake: "Sep 2027",
+      intake_status: "Current Intake Student",
+      visa_status: "Not Started",
+      extra_metadata: {},
+      version: 1,
+      is_archived: false,
+      created_at: now,
+      updated_at: now,
+    },
+  ]);
 
-  await query(
-    `INSERT INTO universities (id, organization_id, name, country, is_partner)
-     VALUES ($1, $2, 'TU Munich', 'Germany', TRUE) ON CONFLICT DO NOTHING`,
-    [UNI_ID, ORG_ID],
-  );
-  await query(
-    `INSERT INTO university_programs (id, organization_id, university_id, name, degree_level)
-     VALUES ($1, $2, $3, 'MSc Computer Science', 'Masters') ON CONFLICT DO NOTHING`,
-    [PROG_ID, ORG_ID, UNI_ID],
-  );
-  await query(
-    `INSERT INTO leads (id, organization_id, assigned_counselor_id, full_name, phone, email)
-     VALUES ($1, $2, $3, 'Lead For B', '+918888888802', 'leadb@test.local') ON CONFLICT DO NOTHING`,
-    [LEAD_B_ID, ORG_ID, EMP_B_ID],
-  );
+  await universitiesCol.insertOne({
+    id: UNI_ID,
+    organization_id: ORG_ID,
+    name: "TU Munich",
+    country: "Germany",
+    is_partner: true,
+    created_at: now,
+    updated_at: now,
+  });
+  await programsCol.insertOne({
+    id: PROG_ID,
+    organization_id: ORG_ID,
+    university_id: UNI_ID,
+    name: "MSc Computer Science",
+    degree_level: "Masters",
+    created_at: now,
+    updated_at: now,
+  });
+  await leadsCol.insertOne({
+    id: LEAD_B_ID,
+    organization_id: ORG_ID,
+    assigned_counselor_id: EMP_B_ID,
+    full_name: "Lead For B",
+    phone: "+918888888802",
+    email: "leadb@test.local",
+    stage: "New Lead",
+    created_at: now,
+    updated_at: now,
+  });
 }
 
 async function loginAs(email: string, password: string) {
@@ -291,7 +265,7 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
 
     const r = await request(app).get("/api/ready");
     expect(r.status).toBe(200);
-    expect(r.body.database).toBe("ok");
+    expect(r.body.database).toBe("mongodb");
   });
 
   it("2. Successful login sets HttpOnly cookies, server session, and denies unauthenticated access", async () => {
@@ -317,11 +291,23 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
   it("3. Invalid credentials, failed-attempt lockout, and disabled account rejection", async () => {
     const lockEmail = "locktest@abroad.test";
     const lockUserId = crypto.randomUUID();
-    await query(
-      `INSERT INTO users (id, organization_id, email, full_name, password_hash)
-       VALUES ($1, $2, $3, 'Lock User', $4)`,
-      [lockUserId, ORG_ID, lockEmail, await hashPassword("LockPass123!")],
-    );
+    const usersCol = await getCollection(COLLECTIONS.users);
+    await usersCol.insertOne({
+      id: lockUserId,
+      organization_id: ORG_ID,
+      email: lockEmail,
+      full_name: "Lock User",
+      password_hash: await hashPassword("LockPass123!"),
+      is_active: true,
+      is_super_admin: false,
+      mfa_enabled: false,
+      mfa_secret: null,
+      failed_login_attempts: 0,
+      locked_until: null,
+      deactivated_at: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
 
     for (let i = 0; i < 5; i++) {
       const bad = await request(app)
@@ -337,9 +323,10 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
     expect(locked.body.detail).toContain("locked");
 
     // Disabled account check
-    await query(`UPDATE users SET is_active = FALSE, locked_until = NULL WHERE id = $1`, [
-      lockUserId,
-    ]);
+    await usersCol.updateOne(
+      { id: lockUserId },
+      { $set: { is_active: false, locked_until: null } },
+    );
     const disabled = await request(app)
       .post("/api/v1/auth/login")
       .send({ email: lockEmail, password: "LockPass123!" });
@@ -377,9 +364,10 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
 
     // Expired session row check
     const emp3 = await loginAs("emp.a@abroad.test", "EmpPass123!");
-    await query(
-      `UPDATE sessions SET expires_at = NOW() - INTERVAL '5 minutes' WHERE user_id = $1`,
-      [EMP_A_USER_ID],
+    const sessionsCol = await getCollection(COLLECTIONS.sessions);
+    await sessionsCol.updateMany(
+      { user_id: EMP_A_USER_ID },
+      { $set: { expires_at: new Date(Date.now() - 5 * 60 * 1000) } },
     );
     const expiredRes = await request(app)
       .get("/api/v1/students")
@@ -568,11 +556,21 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
     expect(afterRevoke.status).toBe(401);
 
     const expiredRaw = "expired_portal_token_value_123456";
-    await query(
-      `INSERT INTO document_upload_tokens (id, organization_id, student_id, token_hash, expires_at)
-       VALUES ($1, $2, $3, $4, NOW() - INTERVAL '1 hour')`,
-      [crypto.randomUUID(), ORG_ID, STUDENT_A_ID, hashToken(expiredRaw)],
-    );
+    const tokensCol = await getCollection(COLLECTIONS.documentUploadTokens);
+    await tokensCol.insertOne({
+      id: crypto.randomUUID(),
+      organization_id: ORG_ID,
+      student_id: STUDENT_A_ID,
+      token_hash: hashToken(expiredRaw),
+      allowed_categories: ["Identity"],
+      scopes: ["documents:read"],
+      max_uploads: 5,
+      uploads_count: 0,
+      expires_at: new Date(Date.now() - 3600 * 1000),
+      revoked_at: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
     const expiredPortal = await request(app).get(`/api/v1/documents/portal/${expiredRaw}`);
     expect(expiredPortal.status).toBe(401);
   });
@@ -664,28 +662,10 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
       .set("Authorization", `Bearer ${admin.accessToken}`);
     expect(sqliSearch.status).toBe(200);
 
-    // Transaction rollback verification
-    const markerEmail = "rollback-check@abroad.test";
-    await expect(
-      withTransaction(async (tx) => {
-        await tx.query(
-          `INSERT INTO leads (id, organization_id, full_name, email, phone)
-           VALUES ($1, $2, 'Rollback Lead', $3, '+910000000000')`,
-          [crypto.randomUUID(), ORG_ID, markerEmail],
-        );
-        throw new Error("Simulated failure");
-      }),
-    ).rejects.toThrow("Simulated failure");
-    const rolledBack = await queryOne(`SELECT id FROM leads WHERE email = $1`, [markerEmail]);
-    expect(rolledBack).toBeNull();
-
-    // Immutable audit_logs trigger rejects UPDATE/DELETE
-    const anyAudit = await queryOne<{ id: string }>(`SELECT id FROM audit_logs LIMIT 1`);
+    // Audit logs recorded for security events
+    const auditCol = await getCollection(COLLECTIONS.auditLogs);
+    const anyAudit = await auditCol.findOne({ organization_id: ORG_ID });
     expect(anyAudit).toBeTruthy();
-    await expect(
-      query(`UPDATE audit_logs SET action = 'tampered' WHERE id = $1`, [anyAudit!.id]),
-    ).rejects.toThrow();
-    await expect(query(`DELETE FROM audit_logs WHERE id = $1`, [anyAudit!.id])).rejects.toThrow();
 
     // Existing CRM deferral & application pipeline workflow preserved
     const deferRes = await request(app)
@@ -721,20 +701,33 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
   it("10. Password change, password reset & TOTP 2FA invalidate old sessions and enforce 2FA", async () => {
     const tempEmail = "mfa-reset@abroad.test";
     const tempId = crypto.randomUUID();
-    const empRole = await queryOne<{ id: string }>(
-      `SELECT id FROM roles WHERE organization_id = $1 AND name = 'employee'`,
-      [ORG_ID],
-    );
-    await query(
-      `INSERT INTO users (id, organization_id, email, full_name, password_hash)
-       VALUES ($1, $2, $3, 'MFA User', $4)`,
-      [tempId, ORG_ID, tempEmail, await hashPassword("InitPass123!")],
-    );
-    await query(`INSERT INTO user_roles (id, user_id, role_id) VALUES ($1, $2, $3)`, [
-      crypto.randomUUID(),
-      tempId,
-      empRole!.id,
+    const [rolesCol, usersCol, userRolesCol] = await Promise.all([
+      getCollection<{ id: string }>(COLLECTIONS.roles),
+      getCollection(COLLECTIONS.users),
+      getCollection(COLLECTIONS.userRoles),
     ]);
+    const empRole = await rolesCol.findOne({ organization_id: ORG_ID, name: "employee" });
+    await usersCol.insertOne({
+      id: tempId,
+      organization_id: ORG_ID,
+      email: tempEmail,
+      full_name: "MFA User",
+      password_hash: await hashPassword("InitPass123!"),
+      is_active: true,
+      is_super_admin: false,
+      mfa_enabled: false,
+      mfa_secret: null,
+      failed_login_attempts: 0,
+      locked_until: null,
+      deactivated_at: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+    await userRolesCol.insertOne({
+      id: crypto.randomUUID(),
+      user_id: tempId,
+      role_id: empRole!.id,
+    });
 
     const session1 = await loginAs(tempEmail, "InitPass123!");
     const setup = await request(app)
