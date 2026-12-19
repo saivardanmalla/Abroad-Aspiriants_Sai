@@ -44,11 +44,12 @@ import type {
 import { intakeIdPrefix } from "@/lib/types";
 import { settlePayment } from "@/lib/payment";
 import {
-  syncArchiveStudent,
   syncCreateStudent,
   syncDeferStudent,
+  syncDeleteStudent,
   syncUpdateStudent,
 } from "@/lib/backend-sync";
+import { STUDENTS_QUERY_KEY, queryClient } from "@/lib/query-client";
 
 const seed = createSeed();
 
@@ -142,7 +143,8 @@ export interface AppStore {
     },
   ) => Student;
   updateStudent: (id: string, patch: Partial<Student>) => void;
-  deleteStudent: (id: string) => void;
+  deleteStudent: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  reconcileBackendStudents: (backendStudents: Student[]) => void;
   deferStudent: (
     studentId: string,
     input: {
@@ -791,9 +793,19 @@ export const useAppStore = create<AppStore>()(
         });
         syncUpdateStudent(get().students.find((st) => st.id === id));
       },
-      deleteStudent: (id) => {
+      deleteStudent: async (id) => {
+        if (get().currentUser?.role !== "admin") {
+          return { ok: false, error: "Only administrators can delete students." };
+        }
         const target = get().students.find((st) => st.id === id);
-        if (get().currentUser?.role !== "admin") return;
+        if (target?.backendId) {
+          try {
+            await syncDeleteStudent(target.backendId);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Failed to delete student from database";
+            return { ok: false, error: msg };
+          }
+        }
         set((s) => {
           if (s.currentUser?.role !== "admin") return {};
           const removed = s.students.find((st) => st.id === id);
@@ -814,14 +826,34 @@ export const useAppStore = create<AppStore>()(
                 action: "DELETE",
                 module: "Students",
                 recordId: id,
-                details: `Deleted student ${id}`,
+                details: `Permanently deleted student ${id}`,
                 severity: "CRITICAL",
               }),
               ...s.auditEvents,
             ],
           };
         });
-        syncArchiveStudent(target?.backendId);
+        void queryClient.invalidateQueries({ queryKey: STUDENTS_QUERY_KEY });
+        return { ok: true };
+      },
+      reconcileBackendStudents: (backendStudents) => {
+        set((s) => {
+          const activeIds = new Set(backendStudents.map((st) => st.id));
+          return {
+            students: backendStudents,
+            applications: s.applications.filter((a) => activeIds.has(a.studentId)),
+            payments: s.payments.filter((p) => activeIds.has(p.studentId)),
+            paymentTransactions: (s.paymentTransactions ?? []).filter((pt) =>
+              activeIds.has(pt.studentId),
+            ),
+            documents: s.documents.filter((d) => activeIds.has(d.studentId)),
+            documentVersions: s.documentVersions.filter((d) => activeIds.has(d.studentId)),
+            documentActivities: s.documentActivities.filter((d) => activeIds.has(d.studentId)),
+            portals: s.portals.filter((p) => activeIds.has(p.studentId)),
+            portalAccessLogs: s.portalAccessLogs.filter((p) => activeIds.has(p.studentId)),
+            workItems: s.workItems.filter((w) => activeIds.has(w.studentId)),
+          };
+        });
       },
       deferStudent: (studentId, input) => {
         get().updateStudent(studentId, {

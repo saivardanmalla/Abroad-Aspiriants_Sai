@@ -1,4 +1,10 @@
+import { useEffect } from "react";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+import { fetchBackendStudents } from "@/lib/backend-sync";
+import { STUDENTS_QUERY_KEY, queryClient } from "@/lib/query-client";
+import { useAppStore } from "@/lib/store";
+import { useAuth } from "@/lib/auth-rbac";
 import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { StoreHydration, ThemeSync } from "@/components/theme-sync";
@@ -40,6 +46,27 @@ export const Route = createRootRoute({
   notFoundComponent: NotFound,
 });
 
+function BackendStudentSync() {
+  const { isAuthenticated, user } = useAuth();
+  const reconcileBackendStudents = useAppStore((s) => s.reconcileBackendStudents);
+  const { data } = useQuery({
+    queryKey: [...STUDENTS_QUERY_KEY, user?.id ?? "anon"],
+    queryFn: fetchBackendStudents,
+    enabled: isAuthenticated,
+    refetchInterval: 8_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+  });
+
+  useEffect(() => {
+    if (isAuthenticated && data) {
+      reconcileBackendStudents(data);
+    }
+  }, [isAuthenticated, data, reconcileBackendStudents]);
+
+  return null;
+}
+
 function RootComponent() {
   return (
     <html lang="en" className="antialiased" suppressHydrationWarning>
@@ -47,12 +74,15 @@ function RootComponent() {
         <HeadContent />
       </head>
       <body>
-        <PreviewHostBridge />
-        <StoreHydration />
-        <ThemeSync />
-        <AuthProvider>
-          <Outlet />
-        </AuthProvider>
+        <QueryClientProvider client={queryClient}>
+          <PreviewHostBridge />
+          <StoreHydration />
+          <ThemeSync />
+          <AuthProvider>
+            <BackendStudentSync />
+            <Outlet />
+          </AuthProvider>
+        </QueryClientProvider>
         <Toaster position="bottom-right" closeButton richColors />
         <Scripts />
       </body>

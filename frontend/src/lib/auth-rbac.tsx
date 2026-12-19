@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ShellSkeleton } from "@/components/loading-state";
+import { STUDENTS_QUERY_KEY, queryClient } from "@/lib/query-client";
 import { fetchBackendStudents } from "@/lib/backend-sync";
 import { useAppStore } from "@/lib/store";
 import type { Role, User } from "@/lib/types";
@@ -118,24 +119,14 @@ function mapBackendUserToStoreUser(u: {
   };
 }
 
-function mergeBackendStudentsIntoStore() {
-  void fetchBackendStudents().then((backendStudents) => {
-    if (backendStudents.length === 0) return;
-    useAppStore.setState((s) => {
-      const merged = [...s.students];
-      for (const remote of backendStudents) {
-        const idx = merged.findIndex(
-          (st) => st.backendId === remote.backendId || st.id === remote.id,
-        );
-        if (idx >= 0) {
-          merged[idx] = { ...merged[idx]!, ...remote };
-        } else {
-          merged.unshift(remote);
-        }
-      }
-      return { students: merged };
-    });
-  });
+async function syncBackendStudentsToStore() {
+  try {
+    const backendStudents = await fetchBackendStudents();
+    useAppStore.getState().reconcileBackendStudents(backendStudents);
+    queryClient.setQueryData(STUDENTS_QUERY_KEY, backendStudents);
+  } catch {
+    // Keep current state if transient network error occurs
+  }
 }
 
 let initPromise: Promise<void> | null = null;
@@ -166,7 +157,7 @@ export async function initializeAuthSession(): Promise<void> {
           permissions: data.permissions ?? [],
           error: null,
         });
-        mergeBackendStudentsIntoStore();
+        await syncBackendStudentsToStore();
         return;
       }
     } catch {
@@ -253,7 +244,7 @@ export async function signInWithBackend(input: {
         permissions: data.user.permissions,
         error: null,
       });
-      mergeBackendStudentsIntoStore();
+      await syncBackendStudentsToStore();
       return { ok: true, user: mapped };
     }
 

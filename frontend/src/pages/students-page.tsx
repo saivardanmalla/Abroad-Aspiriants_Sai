@@ -502,11 +502,15 @@ export function StudentsPage() {
           ) : null
         }
         confirmLabel="Delete student"
-        onConfirm={() => {
+        onConfirm={async () => {
           if (pendingDelete) {
-            deleteStudent(pendingDelete.id);
-            toast.success("Student deleted");
-            setPendingDelete(null);
+            const res = await deleteStudent(pendingDelete.id);
+            if (res.ok) {
+              toast.success("Student permanently deleted");
+              setPendingDelete(null);
+            } else {
+              toast.error(res.error || "Failed to delete student from database");
+            }
           }
         }}
       />

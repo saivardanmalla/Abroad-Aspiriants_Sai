@@ -291,31 +291,80 @@ export async function archiveStudent(
   studentId: string,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
-  const studentsCol = await getCollection(COLLECTIONS.students);
-  const row = await studentsCol.findOneAndUpdate(
-    { id: studentId, organization_id: p.organizationId, is_archived: false },
-    { $set: { is_archived: true, updated_at: new Date() }, $inc: { version: 1 } },
-    {
-      returnDocument: "after",
-      projection: { _id: 0, id: 1, student_code: 1, is_archived: 1 },
-    },
+  const studentsCol = await getCollection<{
+    id: string;
+    student_code: string;
+    email?: string;
+  }>(COLLECTIONS.students);
+  const existing = await studentsCol.findOne(
+    { id: studentId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, student_code: 1, email: 1 } },
   );
-  if (!row) throw new NotFoundError("Student not found");
+  if (!existing) throw new NotFoundError("Student not found");
+
+  const deleteResult = await studentsCol.deleteOne({
+    id: studentId,
+    organization_id: p.organizationId,
+  });
+  if (deleteResult.deletedCount === 0) {
+    throw new NotFoundError("Student not found");
+  }
+
+  // Clean up associated student-scoped records while preserving immutable audit_logs
+  const relatedCollections = [
+    COLLECTIONS.studentAssignments,
+    COLLECTIONS.studentQualifications,
+    COLLECTIONS.studentTestScores,
+    COLLECTIONS.studentPreferences,
+    COLLECTIONS.studentDeferralEvents,
+    COLLECTIONS.universityShortlists,
+    COLLECTIONS.applications,
+    COLLECTIONS.documentRequests,
+    COLLECTIONS.documents,
+    COLLECTIONS.documentVersions,
+    COLLECTIONS.documentVerifications,
+    COLLECTIONS.documentUploadTokens,
+    COLLECTIONS.studentAccessTokens,
+    COLLECTIONS.payments,
+    COLLECTIONS.paymentAuditHistory,
+    COLLECTIONS.invoices,
+    COLLECTIONS.refunds,
+    COLLECTIONS.visaApplications,
+    COLLECTIONS.visaAppointments,
+    COLLECTIONS.tasks,
+  ] as const;
+
+  await Promise.all(
+    relatedCollections.map(async (colName) => {
+      const col = await getCollection(colName);
+      await col.deleteMany({ student_id: studentId, organization_id: p.organizationId });
+    }),
+  );
 
   await recordAuditEvent({
     organizationId: p.organizationId,
     actorId: p.userId,
     actorEmail: p.email,
     actorRole: [...p.roles].join(","),
-    action: "student.archived",
+    action: "student.deleted",
     resourceType: "student",
     resourceId: studentId,
     requestId: meta.requestId,
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
+    metadata: {
+      student_code: existing.student_code,
+      email: existing.email ?? null,
+      permanent: true,
+    },
   });
 
-  return stripId(row);
+  return {
+    id: existing.id,
+    student_code: existing.student_code,
+    deleted: true,
+    is_archived: true,
+  };
 }
 
 export async function deferStudentIntake(

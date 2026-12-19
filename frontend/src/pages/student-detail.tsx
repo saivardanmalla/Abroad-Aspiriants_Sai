@@ -1418,10 +1418,14 @@ export function StudentDetailPage({ studentId }: { studentId: string }) {
           </p>
         }
         confirmLabel="Delete student"
-        onConfirm={() => {
-          deleteStudent(student.id);
-          toast.success("Student deleted");
-          void navigate({ to: `${base}/students` });
+        onConfirm={async () => {
+          const res = await deleteStudent(student.id);
+          if (res.ok) {
+            toast.success("Student permanently deleted");
+            void navigate({ to: `${base}/students` });
+          } else {
+            toast.error(res.error || "Failed to delete student from database");
+          }
         }}
       />
 

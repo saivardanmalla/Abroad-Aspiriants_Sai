@@ -1,5 +1,6 @@
 import { toast } from "sonner";
-import { apiRequest } from "@/lib/api-client";
+import { ApiError, apiRequest } from "@/lib/api-client";
+import { STUDENTS_QUERY_KEY, queryClient } from "@/lib/query-client";
 import type { Student } from "@/lib/types";
 
 interface BackendStudentRow {
@@ -102,25 +103,21 @@ function rowToStudent(row: BackendStudentRow): Student {
 
 export async function fetchBackendStudents(): Promise<Student[]> {
   if (!isBrowser()) return [];
-  try {
-    const pageSize = 200;
-    let offset = 0;
-    const all: BackendStudentRow[] = [];
-    for (let page = 0; page < 50; page++) {
-      const data = await apiRequest<{ items?: BackendStudentRow[]; total?: number }>(
-        `/students?limit=${pageSize}&offset=${offset}`,
-      );
-      const items = data.items ?? [];
-      all.push(...items);
-      if (items.length < pageSize || (typeof data.total === "number" && all.length >= data.total)) {
-        break;
-      }
-      offset += pageSize;
+  const pageSize = 200;
+  let offset = 0;
+  const all: BackendStudentRow[] = [];
+  for (let page = 0; page < 50; page++) {
+    const data = await apiRequest<{ items?: BackendStudentRow[]; total?: number }>(
+      `/students?limit=${pageSize}&offset=${offset}`,
+    );
+    const items = data.items ?? [];
+    all.push(...items);
+    if (items.length < pageSize || (typeof data.total === "number" && all.length >= data.total)) {
+      break;
     }
-    return all.map(rowToStudent);
-  } catch {
-    return [];
+    offset += pageSize;
   }
+  return all.map(rowToStudent);
 }
 
 export function syncCreateStudent(student: Student, onCreated: (backendId: string) => void): void {
@@ -141,6 +138,7 @@ export function syncCreateStudent(student: Student, onCreated: (backendId: strin
   })
     .then((created) => {
       if (created?.id) onCreated(created.id);
+      void queryClient.invalidateQueries({ queryKey: STUDENTS_QUERY_KEY });
     })
     .catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : "Failed to save student to backend";
@@ -193,12 +191,21 @@ export function syncDeferStudent(
   });
 }
 
-export function syncArchiveStudent(backendId: string | undefined): void {
+export async function syncDeleteStudent(backendId: string | undefined): Promise<void> {
   if (!isBrowser() || !backendId) return;
-  void apiRequest(`/students/${backendId}`, {
-    method: "DELETE",
-  }).catch((err: unknown) => {
-    const msg = err instanceof Error ? err.message : "Failed to update student";
-    toast.error(`Student update sync failed: ${msg}`);
-  });
+  try {
+    await apiRequest(`/students/${backendId}`, {
+      method: "DELETE",
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      // Already deleted directly in MongoDB Atlas
+      return;
+    }
+    throw err;
+  }
+}
+
+export function syncArchiveStudent(backendId: string | undefined): void {
+  void syncDeleteStudent(backendId).catch(() => undefined);
 }
