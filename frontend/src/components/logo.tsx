@@ -1,4 +1,6 @@
 import { cn } from "@/lib/utils";
+import logoMarkUrl from "../../public/brand/logo-mark.svg";
+import logoUrl from "../../public/brand/logo.svg";
 
 export function LogoMark({ className }: { className?: string }) {
   return (
@@ -10,7 +12,7 @@ export function LogoMark({ className }: { className?: string }) {
       aria-label="Abroad Aspirants mark"
     >
       <img
-        src="/brand/logo-mark.svg"
+        src={logoMarkUrl}
         alt="Abroad Aspirants"
         className="h-full w-full object-contain"
         loading="eager"
@@ -35,7 +37,7 @@ export function Logo({
   return (
     <div className={cn("inline-flex items-center gap-2.5", className)}>
       <img
-        src="/brand/logo.svg"
+        src={logoUrl}
         alt="Abroad Aspirants"
         className="h-8 w-auto max-w-[146px] object-contain"
         loading="eager"
