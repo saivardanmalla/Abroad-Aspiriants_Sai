@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { apiRequest } from "@/lib/api-client";
 import type { Student } from "@/lib/types";
 
@@ -102,8 +103,21 @@ function rowToStudent(row: BackendStudentRow): Student {
 export async function fetchBackendStudents(): Promise<Student[]> {
   if (!isBrowser()) return [];
   try {
-    const data = await apiRequest<{ items?: BackendStudentRow[] }>("/students?limit=200");
-    return (data.items ?? []).map(rowToStudent);
+    const pageSize = 200;
+    let offset = 0;
+    const all: BackendStudentRow[] = [];
+    for (let page = 0; page < 50; page++) {
+      const data = await apiRequest<{ items?: BackendStudentRow[]; total?: number }>(
+        `/students?limit=${pageSize}&offset=${offset}`,
+      );
+      const items = data.items ?? [];
+      all.push(...items);
+      if (items.length < pageSize || (typeof data.total === "number" && all.length >= data.total)) {
+        break;
+      }
+      offset += pageSize;
+    }
+    return all.map(rowToStudent);
   } catch {
     return [];
   }
@@ -128,7 +142,10 @@ export function syncCreateStudent(student: Student, onCreated: (backendId: strin
     .then((created) => {
       if (created?.id) onCreated(created.id);
     })
-    .catch(() => undefined);
+    .catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : "Failed to save student to backend";
+      toast.error(`Student sync failed: ${msg}`);
+    });
 }
 
 export function syncUpdateStudent(student: Student | undefined): void {
@@ -148,7 +165,10 @@ export function syncUpdateStudent(student: Student | undefined): void {
       notes: student.notes ?? null,
       extra_metadata: toSafeMetadata(student),
     }),
-  }).catch(() => undefined);
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "Failed to update student";
+    toast.error(`Student update sync failed: ${msg}`);
+  });
 }
 
 export function syncDeferStudent(
@@ -167,12 +187,18 @@ export function syncDeferStudent(
       deferral_date: input.deferralDate,
       deferral_reason: input.deferralReason,
     }),
-  }).catch(() => undefined);
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "Failed to update student";
+    toast.error(`Student update sync failed: ${msg}`);
+  });
 }
 
 export function syncArchiveStudent(backendId: string | undefined): void {
   if (!isBrowser() || !backendId) return;
   void apiRequest(`/students/${backendId}`, {
     method: "DELETE",
-  }).catch(() => undefined);
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "Failed to update student";
+    toast.error(`Student update sync failed: ${msg}`);
+  });
 }

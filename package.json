@@ -22,7 +22,7 @@
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "node --test tests/architecture-smoke.test.mjs scripts/deferred-students-and-process-types.test.mjs scripts/intake-deferral-process-type-m1-m2.test.mjs scripts/academic-account-leads-docs.test.mjs scripts/german-details.test.mjs scripts/student-profile-enhancements.test.mjs scripts/document-receipt-status.test.mjs scripts/add-student-personal-academic-account.test.mjs scripts/aps-university-payment.test.mjs && node --experimental-strip-types --test scripts/report-pdf.test.mjs frontend/src/lib/app-data/app-data.test.ts frontend/src/lib/app-data/readiness-schedule.test.ts frontend/src/lib/auth/gate-identity.test.ts frontend/src/lib/auth/sign-in-gate.test.ts frontend/src/lib/preview-path-prefix.test.ts",
+    "test": "node --test tests/architecture-smoke.test.mjs scripts/deferred-students-and-process-types.test.mjs scripts/intake-deferral-process-type-m1-m2.test.mjs scripts/academic-account-leads-docs.test.mjs scripts/german-details.test.mjs scripts/student-profile-enhancements.test.mjs scripts/document-receipt-status.test.mjs scripts/add-student-personal-academic-account.test.mjs scripts/aps-university-payment.test.mjs && node --experimental-strip-types --test scripts/report-pdf.test.mjs frontend/src/lib/app-data/app-data.test.ts frontend/src/lib/app-data/readiness-schedule.test.ts frontend/src/lib/auth/gate-identity.test.ts frontend/src/lib/auth/sign-in-gate.test.ts frontend/src/lib/preview-path-prefix.test.ts frontend/src/lib/eligibility.test.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

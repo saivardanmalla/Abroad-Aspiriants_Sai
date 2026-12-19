@@ -22,6 +22,10 @@ function LoginPage() {
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [showMfa, setShowMfa] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [resetting, setResetting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -75,6 +79,7 @@ function LoginPage() {
         body: JSON.stringify({ email: email.trim() }),
       });
       if (res.ok) {
+        setShowResetConfirm(true);
         toast.success(
           "If an active account matches that email, a password reset token was issued.",
         );
@@ -83,6 +88,37 @@ function LoginPage() {
       }
     } catch {
       toast.message("Password reset requires the backend authentication service.");
+    }
+  }
+
+  async function handleConfirmPasswordReset() {
+    if (!resetToken.trim() || newPassword.length < 8) {
+      toast.error("Enter the reset token and a new password (at least 8 characters).");
+      return;
+    }
+    setResetting(true);
+    try {
+      const res = await fetch("/api/v1/auth/password-reset/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: resetToken.trim(),
+          new_password: newPassword,
+        }),
+      });
+      if (res.ok) {
+        toast.success("Password reset complete. You can now sign in.");
+        setShowResetConfirm(false);
+        setResetToken("");
+        setNewPassword("");
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { detail?: string };
+        toast.error(err.detail || "Invalid or expired reset token.");
+      }
+    } catch {
+      toast.error("Unable to reach the authentication service.");
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -182,6 +218,45 @@ function LoginPage() {
             </Button>
           </form>
 
+          {showResetConfirm && (
+            <div className="mt-4 rounded-xl border bg-card p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Complete password reset
+                </p>
+                <button
+                  type="button"
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => setShowResetConfirm(false)}
+                >
+                  Close
+                </button>
+              </div>
+              <div className="mt-3 grid gap-2.5">
+                <Input
+                  type="text"
+                  placeholder="Reset token"
+                  value={resetToken}
+                  onChange={(e) => setResetToken(e.target.value)}
+                />
+                <Input
+                  type="password"
+                  placeholder="New password (min 8 characters)"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={resetting}
+                  onClick={() => void handleConfirmPasswordReset()}
+                >
+                  {resetting ? "Resetting..." : "Update password"}
+                </Button>
+              </div>
+            </div>
+          )}
+
           {import.meta.env.DEV && (
             <div className="mt-8 rounded-xl border bg-card p-4">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -205,7 +280,7 @@ function LoginPage() {
                 ))}
               </div>
               <p className="mt-3 text-micro text-muted-foreground">
-                Development-only quick fill. Production authenticates strictly against PostgreSQL
+                Development-only quick fill. Production authenticates strictly against MongoDB
                 sessions.
               </p>
             </div>
