@@ -120,9 +120,9 @@ describe("German-Specific Details Invariant Tests", () => {
     );
 
     // Semantic status badge fields used
-    assert.match(detailContent, /<StatusBadgeField label="Blocked Account"/);
-    assert.match(detailContent, /<StatusBadgeField label="Enrollment Status"/);
-    assert.match(detailContent, /<StatusBadgeField label="Student Dorm Status"/);
+    assert.match(detailContent, /<StatusBadgeField\s+label="Blocked Account"/);
+    assert.match(detailContent, /<StatusBadgeField\s+label="Enrollment Status"/);
+    assert.match(detailContent, /<StatusBadgeField\s+label="Student Dorm Status"/);
     assert.match(detailContent, /function getGermanStatusBadgeVariant/);
   });
 

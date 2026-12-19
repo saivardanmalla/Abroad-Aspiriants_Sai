@@ -286,7 +286,7 @@ describe("Student Profile Enhancements & Document Workflow Tests", () => {
     );
     assert.match(
       detailContent,
-      /Documents:\s*\{submissionSummary\.receivedRequired\}\s*\/\s*\{submissionSummary\.totalRequired\}\s*required/,
+      /Documents:\s*\{submissionSummary\.receivedRequired\}\s*\/\s*\{submissionSummary\.totalRequired\}(?:\{" "\})?\s*required/,
     );
 
     // 3. Germany-Specific Status Card with interactive controls

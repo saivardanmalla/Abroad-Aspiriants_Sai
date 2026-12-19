@@ -9,11 +9,11 @@ import { requestContextMiddleware } from "./middleware/request-context.js";
 import { analyticsRouter } from "./routes/analytics.routes.js";
 import { applicationsRouter } from "./routes/applications.routes.js";
 import { authRouter } from "./routes/auth.routes.js";
-import { documentsRouter } from "./routes/documents.routes.js";
+import { documentPortalRouter, documentsRouter } from "./routes/documents.routes.js";
 import { employeesRouter } from "./routes/employees.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { leadsRouter } from "./routes/leads.routes.js";
-import { paymentsRouter } from "./routes/payments.routes.js";
+import { paymentsRouter, razorpayWebhookRouter } from "./routes/payments.routes.js";
 import { studentsRouter } from "./routes/students.routes.js";
 import { universitiesRouter } from "./routes/universities.routes.js";
 import { visaRouter } from "./routes/visa.routes.js";
@@ -72,8 +72,8 @@ export function createApp(): Express {
   app.use(requestContextMiddleware);
 
   // Raw body routes must run before express.json()
-  app.use("/api/v1/payments/webhooks", paymentsRouter);
-  app.use("/api/v1/documents/portal", documentsRouter);
+  app.use("/api/v1/payments/webhooks", razorpayWebhookRouter);
+  app.use("/api/v1/documents/portal", documentPortalRouter);
 
   app.use(express.json({ limit: "2mb" }));
   app.use(apiLimiter);

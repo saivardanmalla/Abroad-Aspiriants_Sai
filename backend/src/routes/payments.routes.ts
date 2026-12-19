@@ -21,6 +21,28 @@ import {
 } from "../validators/crm.validators.js";
 
 export const paymentsRouter: ExpressRouter = Router();
+export const razorpayWebhookRouter: ExpressRouter = Router();
+
+razorpayWebhookRouter.post(
+  "/razorpay",
+  express.raw({ type: "application/json", limit: "2mb" }),
+  async (req, res, next) => {
+    try {
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ detail: "Raw JSON request buffer required", code: "BAD_REQUEST" });
+        return;
+      }
+      const sig =
+        typeof req.headers["x-razorpay-signature"] === "string"
+          ? req.headers["x-razorpay-signature"]
+          : undefined;
+      const out = await handleRazorpayWebhook(req.body, sig);
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 function reqMeta(req: { requestId?: string; ip?: string; headers: Record<string, unknown> }) {
   return {
@@ -112,26 +134,6 @@ paymentsRouter.post(
         reqMeta(req),
       );
       res.json(updated);
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
-paymentsRouter.post(
-  "/webhooks/razorpay",
-  express.raw({ type: "application/json" }),
-  async (req, res, next) => {
-    try {
-      const rawBuf = Buffer.isBuffer(req.body)
-        ? req.body
-        : Buffer.from(JSON.stringify(req.body || {}));
-      const sig =
-        typeof req.headers["x-razorpay-signature"] === "string"
-          ? req.headers["x-razorpay-signature"]
-          : undefined;
-      const out = await handleRazorpayWebhook(rawBuf, sig);
-      res.json(out);
     } catch (err) {
       next(err);
     }

@@ -39,6 +39,13 @@ const EnvSchema = z
     ACCOUNT_LOCKOUT_MINUTES: z.coerce.number().int().positive().default(15),
   })
   .superRefine((val, ctx) => {
+    if (val.STORAGE_PROVIDER === "s3") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["STORAGE_PROVIDER"],
+        message: "STORAGE_PROVIDER=s3 is not supported in this build; use STORAGE_PROVIDER=local with persistent disk.",
+      });
+    }
     if (val.NODE_ENV === "production") {
       if (!val.DATABASE_URL) {
         ctx.addIssue({

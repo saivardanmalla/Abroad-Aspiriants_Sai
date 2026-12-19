@@ -43,20 +43,24 @@ describe("Abroad Aspirants: 6 Enhanced Requirements Test Suite", () => {
     );
 
     // Student profile overview and academic tab show bachelor's and master's
-    assert.ok(
-      detailContent.includes('Field label="Bachelor\'s Branch"'),
+    assert.match(
+      detailContent,
+      /Field\s+label="Bachelor's Branch"/,
       "Detail displays Bachelor's Branch",
     );
-    assert.ok(
-      detailContent.includes('Field label="Bachelor\'s College / University"'),
+    assert.match(
+      detailContent,
+      /Field\s+label="Bachelor's College \/ University"/,
       "Detail displays Bachelor's College",
     );
-    assert.ok(
-      detailContent.includes('Field label="Master\'s Branch"'),
+    assert.match(
+      detailContent,
+      /Field\s+label="Master's Branch"/,
       "Detail displays Master's Branch",
     );
-    assert.ok(
-      detailContent.includes('Field label="Master\'s College / University"'),
+    assert.match(
+      detailContent,
+      /Field\s+label="Master's College \/ University"/,
       "Detail displays Master's College",
     );
 

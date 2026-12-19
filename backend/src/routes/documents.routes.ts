@@ -23,6 +23,47 @@ import { BadRequestError } from "../utils/errors.js";
 import { createPortalTokenSchema, verifyDocumentSchema } from "../validators/crm.validators.js";
 
 export const documentsRouter: ExpressRouter = Router();
+export const documentPortalRouter: ExpressRouter = Router();
+
+documentPortalRouter.get(
+  "/:token",
+  portalLimiter,
+  validateUploadToken(),
+  async (req, res, next) => {
+    try {
+      const ctx = await getPortalContext(req.portalToken!);
+      res.json(ctx);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+documentPortalRouter.post(
+  "/:token/upload",
+  portalLimiter,
+  validateUploadToken(),
+  express.raw({ type: "*/*", limit: env.MAX_UPLOAD_SIZE }),
+  async (req, res, next) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
+      const mimeType = String(req.headers["content-type"] || "application/pdf");
+      const fileName = String(req.query.file_name || "document.pdf");
+      const category = String(req.query.category || "Other");
+      const documentType = String(req.query.document_type || "Passport");
+      const title = String(req.query.title || "Uploaded Document");
+
+      const result = await uploadDocumentViaPortal(
+        req.portalToken!,
+        { fileName, mimeType, buffer, category, documentType, title },
+        reqMeta(req),
+      );
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 function reqMeta(req: { requestId?: string; ip?: string; headers: Record<string, unknown> }) {
   return {
@@ -76,46 +117,6 @@ documentsRouter.post(
         reqMeta(req),
       );
       res.json(out);
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
-documentsRouter.get(
-  "/portal/:token",
-  portalLimiter,
-  validateUploadToken(),
-  async (req, res, next) => {
-    try {
-      const ctx = await getPortalContext(req.portalToken!);
-      res.json(ctx);
-    } catch (err) {
-      next(err);
-    }
-  },
-);
-
-documentsRouter.post(
-  "/portal/:token/upload",
-  portalLimiter,
-  validateUploadToken(),
-  express.raw({ type: "*/*", limit: env.MAX_UPLOAD_SIZE }),
-  async (req, res, next) => {
-    try {
-      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
-      const mimeType = String(req.headers["content-type"] || "application/pdf");
-      const fileName = String(req.query.file_name || "document.pdf");
-      const category = String(req.query.category || "Other");
-      const documentType = String(req.query.document_type || "Passport");
-      const title = String(req.query.title || "Uploaded Document");
-
-      const result = await uploadDocumentViaPortal(
-        req.portalToken!,
-        { fileName, mimeType, buffer, category, documentType, title },
-        reqMeta(req),
-      );
-      res.status(201).json(result);
     } catch (err) {
       next(err);
     }

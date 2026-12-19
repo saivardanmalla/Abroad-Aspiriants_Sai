@@ -193,23 +193,27 @@ describe("Add Student: Personal, Academic, and Account Enhancements", () => {
     const content = fs.readFileSync(detailPath, "utf-8");
 
     // Overview Tab
-    assert.ok(
-      content.includes('Field label="Bachelor\'s CGPA"'),
+    assert.match(
+      content,
+      /Field\s+label="Bachelor's CGPA"/,
       "Detail displays Bachelor's CGPA",
     );
-    assert.ok(content.includes('Field label="Master\'s CGPA"'), "Detail displays Master's CGPA");
-    assert.ok(content.includes('Field label="Master\'s"'), "Detail displays Master's");
-    assert.ok(content.includes('Field label="Referred By"'), "Detail displays Referred By");
-    assert.ok(
-      content.includes('Field label="Recovery Gmail 1"'),
+    assert.match(content, /Field\s+label="Master's CGPA"/, "Detail displays Master's CGPA");
+    assert.match(content, /Field\s+label="Master's"/, "Detail displays Master's");
+    assert.match(content, /Field\s+label="Referred By"/, "Detail displays Referred By");
+    assert.match(
+      content,
+      /Field\s+label="Recovery Gmail 1"/,
       "Detail displays Recovery Gmail 1",
     );
-    assert.ok(
-      content.includes('Field label="Recovery Gmail 2"'),
+    assert.match(
+      content,
+      /Field\s+label="Recovery Gmail 2"/,
       "Detail displays Recovery Gmail 2",
     );
-    assert.ok(
-      content.includes('Field label="Recovery Gmail 3"'),
+    assert.match(
+      content,
+      /Field\s+label="Recovery Gmail 3"/,
       "Detail displays Recovery Gmail 3",
     );
     assert.ok(
