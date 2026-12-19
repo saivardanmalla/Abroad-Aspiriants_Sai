@@ -205,9 +205,15 @@ export function matchStudentToUniversity(
   }
 
   const now = Date.now();
+  const parsedStudentIntake = parseIntakeMonth(student.intake);
   const parsedIntake = parseIntakeMonth(university.intake);
   const intakeExpired = isIntakeExpired(parsedIntake, now);
-  const intakeOk = !intakeExpired && student.intake === university.intake;
+  const intakeMatches =
+    parsedStudentIntake !== null && parsedIntake !== null
+      ? parsedStudentIntake.year === parsedIntake.year &&
+        parsedStudentIntake.month === parsedIntake.month
+      : student.intake.trim().toLowerCase() === university.intake.trim().toLowerCase();
+  const intakeOk = !intakeExpired && intakeMatches;
   checks.push(
     check({
       id: "intake",
@@ -443,12 +449,14 @@ export function matchStudentToUniversity(
     nextSteps.push("Schedule GRE, or move this university to a stretch list.");
   }
 
-  const deadlineDate = new Date(university.deadline);
+  const trimmedDeadline = university.deadline?.trim() ?? "";
+  const deadlineDate = trimmedDeadline ? new Date(trimmedDeadline) : new Date(Number.NaN);
   const deadline = deadlineDate.getTime();
-  const daysLeft = Math.ceil((deadline - now) / 86400000);
+  const deadlineInvalid = !trimmedDeadline || Number.isNaN(deadline);
+  const daysLeft = deadlineInvalid ? 0 : Math.ceil((deadline - now) / 86400000);
   const deadlineAfterIntake =
     parsedIntake !== null &&
-    !Number.isNaN(deadline) &&
+    !deadlineInvalid &&
     (deadlineDate.getUTCFullYear() > parsedIntake.year ||
       (deadlineDate.getUTCFullYear() === parsedIntake.year &&
         deadlineDate.getUTCMonth() > parsedIntake.month));
@@ -472,6 +480,24 @@ export function matchStudentToUniversity(
         ? "Application deadline falls after the listed intake month — verify cycle dates."
         : "Intake cycle has ended — confirm next intake dates.",
     );
+    nextSteps.push(
+      deadlineAfterIntake
+        ? "Hold for date verification — confirm intake and deadline cycle before shortlisting."
+        : "Confirm the next open intake cycle before applying.",
+    );
+  } else if (deadlineInvalid) {
+    checks.push(
+      check({
+        id: "deadline",
+        label: "Deadline",
+        required: "Valid date",
+        actual: "Deadline unknown",
+        status: "close",
+        detail: "Application deadline is missing or invalid — verify on the official portal.",
+      }),
+    );
+    gaps.push("Application deadline is missing or invalid.");
+    nextSteps.push("Verify the application deadline on the official portal before shortlisting.");
   } else if (daysLeft < 0) {
     checks.push(
       check({
@@ -518,9 +544,10 @@ export function matchStudentToUniversity(
   score = Math.max(0, Math.min(100, Math.round(score)));
 
   const hardFails = checks.filter((c) => c.hard && c.status === "missing").length;
+  const requiresDateReview = intakeExpired || deadlineAfterIntake || deadlineInvalid;
   let verdict: MatchVerdict;
   if (!countryOk || hardFails >= 3) verdict = "ineligible";
-  else if (hardFails === 0 && score >= 78) verdict = "eligible";
+  else if (hardFails === 0 && !requiresDateReview && score >= 78) verdict = "eligible";
   else if (hardFails <= 1 && score >= 52) verdict = "close";
   else verdict = "ineligible";
 
@@ -560,7 +587,10 @@ export function summarizeMatches(matches: UniversityMatch[]) {
 
 export function suggestedShortlist(matches: UniversityMatch[], limit = 5) {
   const active = matches.filter(
-    (m) => !m.checks.some((c) => c.id === "intake" && c.status === "missing"),
+    (m) =>
+      !m.checks.some(
+        (c) => (c.id === "intake" || c.id === "deadline") && c.status === "missing",
+      ),
   );
   const eligible = active.filter((m) => m.verdict === "eligible");
   const close = active.filter((m) => m.verdict === "close");
