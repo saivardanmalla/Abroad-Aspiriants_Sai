@@ -32,6 +32,6 @@ services:
       - key: STORAGE_PROVIDER
         value: mongodb
       - key: FRONTEND_URL
-        value: https://abroad-aspirants.vercel.app
+        value: https://abroad-aspiriants-sai.vercel.app
       - key: CORS_ORIGIN
-        value: https://abroad-aspirants.vercel.app
+        value: https://abroad-aspiriants-sai.vercel.app
