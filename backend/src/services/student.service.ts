@@ -367,6 +367,78 @@ export async function archiveStudent(
   };
 }
 
+export async function bulkDeleteStudents(
+  p: Principal,
+  studentIds: string[],
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const uniqueIds = [...new Set(studentIds.filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return { deleted_count: 0, deleted_ids: [] as string[] };
+  }
+
+  const studentsCol = await getCollection<{ id: string }>(COLLECTIONS.students);
+  const existing = await studentsCol
+    .find({ id: { $in: uniqueIds }, organization_id: p.organizationId }, { projection: { _id: 0, id: 1 } })
+    .toArray();
+  const targetIds = existing.map((s) => s.id);
+  if (targetIds.length === 0) {
+    return { deleted_count: 0, deleted_ids: [] as string[] };
+  }
+
+  await studentsCol.deleteMany({ id: { $in: targetIds }, organization_id: p.organizationId });
+
+  const relatedCollections = [
+    COLLECTIONS.studentAssignments,
+    COLLECTIONS.studentQualifications,
+    COLLECTIONS.studentTestScores,
+    COLLECTIONS.studentPreferences,
+    COLLECTIONS.studentDeferralEvents,
+    COLLECTIONS.universityShortlists,
+    COLLECTIONS.applications,
+    COLLECTIONS.documentRequests,
+    COLLECTIONS.documents,
+    COLLECTIONS.documentVersions,
+    COLLECTIONS.documentVerifications,
+    COLLECTIONS.documentUploadTokens,
+    COLLECTIONS.studentAccessTokens,
+    COLLECTIONS.payments,
+    COLLECTIONS.paymentAuditHistory,
+    COLLECTIONS.invoices,
+    COLLECTIONS.refunds,
+    COLLECTIONS.visaApplications,
+    COLLECTIONS.visaAppointments,
+    COLLECTIONS.tasks,
+  ] as const;
+
+  await Promise.all(
+    relatedCollections.map(async (colName) => {
+      const col = await getCollection(colName);
+      await col.deleteMany({ student_id: { $in: targetIds }, organization_id: p.organizationId });
+    }),
+  );
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "student.bulk_deleted",
+    resourceType: "student",
+    resourceId: targetIds[0]!,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    metadata: {
+      deleted_count: targetIds.length,
+      deleted_ids: targetIds,
+      permanent: true,
+    },
+  });
+
+  return { deleted_count: targetIds.length, deleted_ids: targetIds };
+}
+
 export async function deferStudentIntake(
   p: Principal,
   studentId: string,

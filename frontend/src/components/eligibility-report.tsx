@@ -1,6 +1,9 @@
 import { useMemo } from "react";
+import * as XLSX from "xlsx";
 import { Copy, Download, Printer } from "lucide-react";
 import { toast } from "sonner";
+import { buildReportPdf } from "@/lib/report-pdf";
+import { downloadEligibilityReceipt } from "@/lib/eligibility-receipt";
 import { MatchBadge, RequirementList } from "@/components/eligibility-tools";
 import { Button } from "@/components/ui/button";
 import {
@@ -165,6 +168,102 @@ export function EligibilityReportDialog({
           <Button variant="outline" onClick={downloadHtml} disabled={rows.length === 0}>
             <Download className="size-4" />
             Download HTML
+          </Button>
+          <Button
+            variant="outline"
+            disabled={rows.length === 0}
+            onClick={() => {
+              const bytes = buildReportPdf({
+                reportTitle: `Eligibility Report - ${student.name}`,
+                filtersSummary: `${student.country} | Intake: ${student.intake} | Branch: ${student.branch}`,
+                matchingStudents: 1,
+                applicationsCount: rows.length,
+                universitiesCount: universities.length,
+                rows: rows.map(({ university, match }) => ({
+                  id: university.id,
+                  name: university.name,
+                  country: university.country,
+                  intake: university.intake,
+                  status: `${match.score}% (${verdictLabel(match.verdict)})`,
+                  paymentStatus: university.tuitionFees ? formatINR(university.tuitionFees) : "N/A",
+                })),
+              });
+              downloadEligibilityReceipt(reportFilename(student, "pdf"), bytes);
+              toast.success("Eligibility PDF downloaded");
+            }}
+          >
+            <Download className="size-4" />
+            Download PDF
+          </Button>
+          <Button
+            variant="outline"
+            disabled={matches.length === 0}
+            onClick={() => {
+              const toRow = (m: UniversityMatch) => {
+                const u = uniMap[m.universityId];
+                return {
+                  University: u?.name ?? m.universityId,
+                  Country: u?.country ?? "",
+                  Course: u?.course ?? "",
+                  Intake: u?.intake ?? "",
+                  MatchPercent: m.score,
+                  Classification: verdictLabel(m.verdict),
+                  Reasons: m.reasons.join("; "),
+                  IELTSRequired: u?.ielts ?? "",
+                  GermanRequired: u?.germanLanguage ?? "",
+                  TuitionFeesINR: u?.tuitionFees ?? "",
+                };
+              };
+              const wb = XLSX.utils.book_new();
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet([
+                  {
+                    ID: student.id,
+                    Name: student.name,
+                    Country: student.country,
+                    Intake: student.intake,
+                    Branch: student.branch,
+                    CGPA: student.cgpa,
+                    GermanGrade: studentGermanGrade(student),
+                    English: formatEnglishProfile(student),
+                  },
+                ]),
+                "Student Profile",
+              );
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet(matches.map(toRow)),
+                "All University Matches",
+              );
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet(matches.filter((m) => m.verdict === "eligible").map(toRow)),
+                "Eligible Universities",
+              );
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet(matches.filter((m) => m.verdict === "close").map(toRow)),
+                "Close Matches",
+              );
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet(
+                  matches.filter((m) => m.verdict === "ineligible").map(toRow),
+                ),
+                "Not Eligible",
+              );
+              XLSX.utils.book_append_sheet(
+                wb,
+                XLSX.utils.json_to_sheet(rows.map(({ match }) => toRow(match))),
+                "Shortlisted Universities",
+              );
+              XLSX.writeFile(wb, reportFilename(student, "xlsx"));
+              toast.success("Eligibility Excel downloaded");
+            }}
+          >
+            <Download className="size-4" />
+            Download Excel
           </Button>
           <Button onClick={print} disabled={rows.length === 0}>
             <Printer className="size-4" />

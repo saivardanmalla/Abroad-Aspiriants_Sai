@@ -34,6 +34,80 @@ export function StudentUploadPortal({ token }: { token: string }) {
   const [replaceDoc, setReplaceDoc] = useState<StudentDocument | null>(null);
   const [success, setSuccess] = useState<StudentDocument | null>(null);
 
+  const [remoteState, setRemoteState] = useState<
+    | { status: "loading" }
+    | { status: "error"; kind: "invalid" | "expired" | "revoked"; message: string }
+    | {
+        status: "ready";
+        studentName: string;
+        intake: string;
+        expiresAt: string;
+        allowedCategories: string[];
+        documents: Array<{
+          id: string;
+          title: string;
+          category: string;
+          document_type: string;
+          status: string;
+        }>;
+      }
+  >({ status: "loading" });
+  const [remoteFile, setRemoteFile] = useState<File | null>(null);
+  const [remoteCategory, setRemoteCategory] = useState("Identity");
+  const [remoteTitle, setRemoteTitle] = useState("Passport");
+  const [remoteUploading, setRemoteUploading] = useState(false);
+
+  useEffect(() => {
+    if (portal && student) return;
+    let cancelled = false;
+    void fetch(`/api/v1/documents/portal/${encodeURIComponent(token)}`)
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { detail?: string };
+          const detail = (body.detail ?? "").toLowerCase();
+          const kind = detail.includes("expired")
+            ? "expired"
+            : detail.includes("revoked")
+              ? "revoked"
+              : "invalid";
+          setRemoteState({ status: "error", kind, message: body.detail || "Invalid portal link." });
+          return;
+        }
+        const data = (await res.json()) as {
+          student: { first_name: string; last_name: string; intake: string };
+          documents: Array<{
+            id: string;
+            title: string;
+            category: string;
+            document_type: string;
+            status: string;
+          }>;
+          allowed_categories: string[];
+          expires_at: string;
+        };
+        setRemoteState({
+          status: "ready",
+          studentName: `${data.student.first_name} ${data.student.last_name}`.trim(),
+          intake: data.student.intake,
+          expiresAt: data.expires_at,
+          allowedCategories: data.allowed_categories ?? [],
+          documents: data.documents ?? [],
+        });
+        if (data.allowed_categories?.length) {
+          setRemoteCategory(data.allowed_categories[0]!);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRemoteState({ status: "error", kind: "invalid", message: "Unable to verify portal link." });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [portal, student, token]);
+
   const touched = useRef(false);
   useEffect(() => {
     if (!hydrated || !portal || touched.current) return;
@@ -55,6 +129,162 @@ export function StudentUploadPortal({ token }: { token: string }) {
   }
 
   if (!portal || !student) {
+    if (remoteState.status === "loading") {
+      return (
+        <main className="mx-auto flex min-h-dvh max-w-lg flex-col gap-4 px-4 py-10">
+          <div className="h-8 w-40 rounded-md bg-secondary skeleton-shimmer" />
+          <div className="h-28 rounded-xl bg-secondary skeleton-shimmer" />
+          <div className="h-64 rounded-xl bg-secondary skeleton-shimmer" />
+        </main>
+      );
+    }
+    if (remoteState.status === "ready") {
+      async function handleRemoteUpload() {
+        if (!remoteFile) return;
+        setRemoteUploading(true);
+        try {
+          const qs = new URLSearchParams({
+            file_name: remoteFile.name,
+            category: remoteCategory,
+            document_type: remoteTitle || remoteCategory,
+            title: remoteTitle || remoteFile.name,
+          });
+          const res = await fetch(
+            `/api/v1/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": remoteFile.type || "application/pdf" },
+              body: remoteFile,
+            },
+          );
+          if (!res.ok) {
+            const err = (await res.json().catch(() => ({}))) as { detail?: string };
+            toast.error(err.detail || "Upload failed");
+            return;
+          }
+          const uploaded = (await res.json()) as {
+            document_id: string;
+            file_name: string;
+          };
+          toast.success(`${uploaded.file_name} uploaded securely`);
+          setRemoteFile(null);
+          setRemoteState((prev) =>
+            prev.status === "ready"
+              ? {
+                  ...prev,
+                  documents: [
+                    {
+                      id: uploaded.document_id,
+                      title: remoteTitle || remoteFile.name,
+                      category: remoteCategory,
+                      document_type: remoteTitle || remoteCategory,
+                      status: "Uploaded",
+                    },
+                    ...prev.documents,
+                  ],
+                }
+              : prev,
+          );
+        } catch {
+          toast.error("Network error while uploading document");
+        } finally {
+          setRemoteUploading(false);
+        }
+      }
+
+      return (
+        <main className="mx-auto flex min-h-dvh max-w-lg flex-col gap-5 px-4 py-8">
+          <div className="flex items-center justify-between">
+            <Logo />
+            <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              Secure Portal
+            </span>
+          </div>
+          <Card className="p-5">
+            <h1 className="text-lg font-semibold">{remoteState.studentName}</h1>
+            <p className="text-sm text-muted-foreground">
+              Intake: {remoteState.intake} · Expires {formatShortDate(remoteState.expiresAt)}
+            </p>
+          </Card>
+          <Card className="grid gap-3 p-5">
+            <h2 className="text-sm font-semibold">Upload a document (PDF, JPG, PNG)</h2>
+            <select
+              className="h-9 rounded-md border bg-background px-3 text-sm"
+              value={remoteCategory}
+              onChange={(e) => setRemoteCategory(e.target.value)}
+            >
+              {remoteState.allowedCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              className="h-9 rounded-md border bg-background px-3 text-sm"
+              placeholder="Document title (e.g. Passport)"
+              value={remoteTitle}
+              onChange={(e) => setRemoteTitle(e.target.value)}
+            />
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+              onChange={(e) => setRemoteFile(e.target.files?.[0] ?? null)}
+              className="text-sm"
+            />
+            <Button
+              type="button"
+              disabled={!remoteFile || remoteUploading}
+              onClick={() => void handleRemoteUpload()}
+            >
+              <Upload className="mr-1.5 size-4" />
+              {remoteUploading ? "Uploading..." : "Upload document"}
+            </Button>
+          </Card>
+          <Card className="grid gap-2 p-5">
+            <h2 className="text-sm font-semibold">
+              Uploaded Documents ({remoteState.documents.length})
+            </h2>
+            {remoteState.documents.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No documents uploaded yet.</p>
+            ) : (
+              remoteState.documents.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm"
+                >
+                  <div>
+                    <div className="font-medium">{d.title}</div>
+                    <div className="text-xs text-muted-foreground">{d.category}</div>
+                  </div>
+                  <span className="rounded-full bg-secondary px-2 py-0.5 text-xs">{d.status}</span>
+                </div>
+              ))
+            )}
+          </Card>
+        </main>
+      );
+    }
+    if (remoteState.kind === "expired") {
+      return (
+        <GateShell>
+          <h1 className="text-xl font-semibold">This document portal has expired.</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Please contact your counselor for a new link.
+          </p>
+        </GateShell>
+      );
+    }
+    if (remoteState.kind === "revoked") {
+      return (
+        <GateShell>
+          <h1 className="text-xl font-semibold">Access revoked.</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            This document portal is no longer active.
+          </p>
+        </GateShell>
+      );
+    }
     return (
       <GateShell>
         <h1 className="text-xl font-semibold">Invalid portal link.</h1>

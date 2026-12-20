@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import {
   archiveStudent,
   assignStudentCounselor,
+  bulkDeleteStudents,
   createStudent,
   deferStudentIntake,
   getStudentById,
@@ -35,6 +36,20 @@ export async function createStudentController(req: Request, res: Response, next:
   try {
     const row = await createStudent(req.principal!, req.body, reqMeta(req));
     res.status(201).json(row);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function bulkDeleteStudentsController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : [];
+    const result = await bulkDeleteStudents(req.principal!, ids, reqMeta(req));
+    res.json(result);
   } catch (err) {
     next(err);
   }

@@ -1,5 +1,8 @@
 import { useMemo, useState } from "react";
+import * as XLSX from "xlsx";
 import { useNavigate } from "@tanstack/react-router";
+import { buildReportPdf } from "@/lib/report-pdf";
+import { downloadEligibilityReceipt } from "@/lib/eligibility-receipt";
 import {
   Area,
   AreaChart,
@@ -150,29 +153,153 @@ export function AdminDashboardPage() {
             <Button
               variant="outline"
               onClick={() => {
-                downloadText(
-                  "abroad-aspirants-overview.csv",
-                  toCsv([
-                    {
-                      students: students.length,
-                      applications: kpis.activeApps,
-                      offers: kpis.offers,
-                      visas: kpis.visas,
-                    },
-                  ]),
+                const allDocs = useAppStore.getState().documents;
+                const pendingDocs = allDocs.filter((d) => d.status === "uploaded").length;
+                const studentUploads = allDocs.filter((d) => d.status === "uploaded").length;
+                const rejectedDocs = allDocs.filter((d) => d.status === "rejected").length;
+                const activeEmployees = employees.filter((e) => e.status === "Active").length;
+                const pendingPaymentAmount = students.reduce(
+                  (sum, s) => sum + Math.max(0, s.totalFee - s.paidAmount - s.discount),
+                  0,
                 );
+                const bytes = buildReportPdf({
+                  reportTitle: "Admin Overview Report",
+                  filtersSummary: `Period: Last ${range} days | Active Employees: ${activeEmployees} | Pending Docs: ${pendingDocs} | Uploads: ${studentUploads} | Rejected: ${rejectedDocs} | Pending Payments: INR ${pendingPaymentAmount}`,
+                  matchingStudents: students.length,
+                  applicationsCount: kpis.activeApps,
+                  universitiesCount: useAppStore.getState().universities.length,
+                  rows: students.slice(0, 50).map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    country: s.country,
+                    intake: s.intake,
+                    status: s.status,
+                    paymentStatus: s.paymentStatus,
+                  })),
+                });
+                downloadEligibilityReceipt(`admin-overview-${range}.pdf`, bytes);
                 appendAudit({
                   action: "EXPORT",
                   module: "Reports",
-                  recordId: "DASH",
-                  details: "Exported overview report",
+                  recordId: "DASH-PDF",
+                  details: "Exported overview PDF report",
                   severity: "INFO",
                 });
-                toast.success("Report exported");
+                toast.success("Overview PDF exported");
               }}
             >
               <Download className="size-4" />
-              Export report
+              Export PDF
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const allDocs = useAppStore.getState().documents;
+                const pendingDocs = allDocs.filter((d) => d.status === "uploaded").length;
+                const studentUploads = allDocs.filter((d) => d.status === "uploaded").length;
+                const rejectedDocs = allDocs.filter((d) => d.status === "rejected").length;
+                const activeEmployees = employees.filter((e) => e.status === "Active").length;
+                const pendingPaymentAmount = students.reduce(
+                  (sum, s) => sum + Math.max(0, s.totalFee - s.paidAmount - s.discount),
+                  0,
+                );
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet([
+                    { Metric: "Total Students", Value: students.length },
+                    { Metric: "Active Applications", Value: kpis.activeApps },
+                    { Metric: "Offers Received", Value: kpis.offers },
+                    { Metric: "Visas Received", Value: kpis.visas },
+                    { Metric: "Pending Payments (INR)", Value: pendingPaymentAmount },
+                    { Metric: "Active Employees", Value: activeEmployees },
+                    { Metric: "Documents Pending Review", Value: pendingDocs },
+                    { Metric: "Student Uploads Received", Value: studentUploads },
+                    { Metric: "Rejected Documents", Value: rejectedDocs },
+                  ]),
+                  "Overview",
+                );
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet(
+                    students.map((s) => ({
+                      ID: s.id,
+                      Name: s.name,
+                      Country: s.country,
+                      Intake: s.intake,
+                      Status: s.status,
+                      Payment: s.paymentStatus,
+                    })),
+                  ),
+                  "Student Statistics",
+                );
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet(
+                    applications.map((a) => ({
+                      ID: a.id,
+                      StudentID: a.studentId,
+                      University: a.universityId,
+                      Course: a.course,
+                      Status: a.status,
+                    })),
+                  ),
+                  "Application Statistics",
+                );
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet(
+                    students.map((s) => ({
+                      StudentID: s.id,
+                      Name: s.name,
+                      TotalINR: s.totalFee,
+                      PaidINR: s.paidAmount,
+                      DiscountINR: s.discount,
+                      PendingINR: Math.max(0, s.totalFee - s.paidAmount - s.discount),
+                      Status: s.paymentStatus,
+                    })),
+                  ),
+                  "Payment Statistics",
+                );
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet(
+                    allDocs.map((d) => ({
+                      ID: d.id,
+                      StudentID: d.studentId,
+                      Title: d.name,
+                      Category: d.category,
+                      Status: d.status,
+                    })),
+                  ),
+                  "Document Statistics",
+                );
+                XLSX.utils.book_append_sheet(
+                  wb,
+                  XLSX.utils.json_to_sheet(
+                    employees.map((e) => ({
+                      ID: e.id,
+                      Name: e.name,
+                      Email: e.email,
+                      Role: e.role,
+                      Status: e.status,
+                    })),
+                  ),
+                  "Employee Statistics",
+                );
+                XLSX.writeFile(wb, `admin-overview-${range}.xlsx`);
+                appendAudit({
+                  action: "EXPORT",
+                  module: "Reports",
+                  recordId: "DASH-XLSX",
+                  details: "Exported overview Excel report",
+                  severity: "INFO",
+                });
+                toast.success("Overview Excel exported");
+              }}
+            >
+              <Download className="size-4" />
+              Export Excel
             </Button>
           </>
         }

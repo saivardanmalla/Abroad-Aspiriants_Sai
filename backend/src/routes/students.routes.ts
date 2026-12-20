@@ -1,7 +1,9 @@
 import { Router, type Router as ExpressRouter } from "express";
+import { z } from "zod";
 import {
   archiveStudentController,
   assignStudentController,
+  bulkDeleteStudentsController,
   createStudentController,
   deferStudentController,
   getStudentController,
@@ -11,6 +13,7 @@ import {
 import {
   authenticate,
   authorizePermission,
+  authorizeRole,
   authorizeStudentAccess,
 } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
@@ -31,6 +34,14 @@ studentsRouter.post(
   authorizePermission("students.create"),
   validateBody(createStudentSchema),
   createStudentController,
+);
+
+studentsRouter.post(
+  "/bulk-delete",
+  authorizeRole("admin", "super_admin"),
+  authorizePermission("students.delete"),
+  validateBody(z.object({ ids: z.array(z.string().min(1)).min(1).max(200) })),
+  bulkDeleteStudentsController,
 );
 
 studentsRouter.get(

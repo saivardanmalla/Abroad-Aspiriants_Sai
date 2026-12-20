@@ -44,6 +44,9 @@ import type {
 import { intakeIdPrefix } from "@/lib/types";
 import { settlePayment } from "@/lib/payment";
 import {
+  createBackendPortalToken,
+  revokeBackendPortalToken,
+  syncBulkDeleteStudents,
   syncCreateStudent,
   syncDeferStudent,
   syncDeleteStudent,
@@ -144,6 +147,7 @@ export interface AppStore {
   ) => Student;
   updateStudent: (id: string, patch: Partial<Student>) => void;
   deleteStudent: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  bulkDeleteStudents: (ids: string[]) => Promise<{ ok: boolean; count?: number; error?: string }>;
   reconcileBackendStudents: (backendStudents: Student[]) => void;
   deferStudent: (
     studentId: string,
@@ -835,6 +839,54 @@ export const useAppStore = create<AppStore>()(
         });
         void queryClient.invalidateQueries({ queryKey: STUDENTS_QUERY_KEY });
         return { ok: true };
+      },
+      bulkDeleteStudents: async (ids) => {
+        if (get().currentUser?.role !== "admin") {
+          return { ok: false, error: "Only administrators can bulk delete students." };
+        }
+        const idSet = new Set(ids);
+        const targets = get().students.filter((st) => idSet.has(st.id));
+        const backendIds = targets.map((st) => st.backendId).filter((v): v is string => Boolean(v));
+        if (backendIds.length > 0) {
+          try {
+            await syncBulkDeleteStudents(backendIds);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Failed to bulk delete students";
+            return { ok: false, error: msg };
+          }
+        }
+        set((s) => {
+          if (s.currentUser?.role !== "admin") return {};
+          for (const st of targets) {
+            for (const file of st.uniAssistFiles ?? []) void removeVaultFile(file.id);
+          }
+          return {
+            students: s.students.filter((st) => !idSet.has(st.id)),
+            applications: s.applications.filter((a) => !idSet.has(a.studentId)),
+            payments: s.payments.filter((p) => !idSet.has(p.studentId)),
+            paymentTransactions: (s.paymentTransactions ?? []).filter(
+              (pt) => !idSet.has(pt.studentId),
+            ),
+            documents: s.documents.filter((d) => !idSet.has(d.studentId)),
+            documentVersions: s.documentVersions.filter((d) => !idSet.has(d.studentId)),
+            documentActivities: s.documentActivities.filter((d) => !idSet.has(d.studentId)),
+            portals: s.portals.filter((p) => !idSet.has(p.studentId)),
+            portalAccessLogs: s.portalAccessLogs.filter((p) => !idSet.has(p.studentId)),
+            workItems: s.workItems.filter((w) => !idSet.has(w.studentId)),
+            auditEvents: [
+              makeAudit(s, {
+                action: "DELETE",
+                module: "Students",
+                recordId: ids[0] ?? "BULK",
+                details: `Bulk deleted ${targets.length} student(s)`,
+                severity: "CRITICAL",
+              }),
+              ...s.auditEvents,
+            ],
+          };
+        });
+        void queryClient.invalidateQueries({ queryKey: STUDENTS_QUERY_KEY });
+        return { ok: true, count: targets.length };
       },
       reconcileBackendStudents: (backendStudents) => {
         set((s) => {
@@ -1909,13 +1961,39 @@ export const useAppStore = create<AppStore>()(
             ...s.auditEvents,
           ],
         }));
+        const targetStudent = get().students.find((st) => st.id === input.studentId);
+        if (targetStudent?.backendId) {
+          void createBackendPortalToken({ studentBackendId: targetStudent.backendId }).then(
+            (issued) => {
+              if (!issued) return;
+              set((s) => ({
+                portals: s.portals.map((p) =>
+                  p.id === portal.id
+                    ? {
+                        ...p,
+                        token: issued.portal_token,
+                        expiresAt: issued.expires_at,
+                        backendTokenId: issued.token_id,
+                      }
+                    : p,
+                ),
+              }));
+            },
+          );
+        }
         return portal;
       },
       updatePortal: (id, patch) =>
         set((s) => ({
           portals: s.portals.map((p) => (p.id === id ? { ...p, ...patch } : p)),
         })),
-      revokePortal: (id) =>
+      revokePortal: (id) => {
+        const current = get().portals.find((p) => p.id === id) as
+          | (StudentDocumentPortal & { backendTokenId?: string })
+          | undefined;
+        if (current?.backendTokenId) {
+          revokeBackendPortalToken(current.backendTokenId);
+        }
         set((s) => {
           const portal = s.portals.find((p) => p.id === id);
           return {
@@ -1935,10 +2013,16 @@ export const useAppStore = create<AppStore>()(
                 ]
               : s.auditEvents,
           };
-        }),
+        });
+      },
       regeneratePortal: (id) => {
-        const current = get().portals.find((p) => p.id === id);
+        const current = get().portals.find((p) => p.id === id) as
+          | (StudentDocumentPortal & { backendTokenId?: string })
+          | undefined;
         if (!current) return null;
+        if (current.backendTokenId) {
+          revokeBackendPortalToken(current.backendTokenId);
+        }
         const next: StudentDocumentPortal = {
           ...current,
           id: uid("PRT"),

@@ -209,3 +209,53 @@ export async function syncDeleteStudent(backendId: string | undefined): Promise<
 export function syncArchiveStudent(backendId: string | undefined): void {
   void syncDeleteStudent(backendId).catch(() => undefined);
 }
+
+export async function syncBulkDeleteStudents(backendIds: string[]): Promise<void> {
+  if (!isBrowser() || backendIds.length === 0) return;
+  await apiRequest<{ deleted_count: number; deleted_ids: string[] }>("/students/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify({ ids: backendIds }),
+  });
+}
+
+export async function createBackendPortalToken(input: {
+  studentBackendId: string;
+  expiresInHours?: number;
+}): Promise<{ token_id: string; portal_token: string; expires_at: string } | null> {
+  if (!isBrowser() || !input.studentBackendId) return null;
+  try {
+    return await apiRequest<{ token_id: string; portal_token: string; expires_at: string }>(
+      "/documents/upload-tokens",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          student_id: input.studentBackendId,
+          expires_in_hours: input.expiresInHours ?? 72,
+          allowed_categories: [
+            "Academic",
+            "Identity",
+            "Language",
+            "Financial",
+            "Visa",
+            "German Specific",
+            "Admission",
+            "Other",
+          ],
+          scopes: ["upload", "view"],
+          max_uploads: 25,
+        }),
+      },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to create portal link";
+    toast.error(`Portal link sync failed: ${msg}`);
+    return null;
+  }
+}
+
+export function revokeBackendPortalToken(tokenId: string | undefined): void {
+  if (!isBrowser() || !tokenId) return;
+  void apiRequest(`/documents/upload-tokens/${tokenId}/revoke`, {
+    method: "POST",
+  }).catch(() => undefined);
+}

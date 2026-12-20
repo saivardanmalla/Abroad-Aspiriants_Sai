@@ -43,6 +43,7 @@ export function StudentsPage() {
   const allDocuments = useAppStore((s) => s.documents);
   const employees = useAppStore((s) => s.employees);
   const deleteStudent = useAppStore((s) => s.deleteStudent);
+  const bulkDeleteStudents = useAppStore((s) => s.bulkDeleteStudents);
   const appendAudit = useAppStore((s) => s.appendAudit);
   const portals = useAppStore((s) => s.portals);
   const empMap = useEmployeeMap();
@@ -67,6 +68,8 @@ export function StudentsPage() {
     ).filter(Boolean);
   }, [storeIntakes, students]);
   const [pendingDelete, setPendingDelete] = useState<Student | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const filtered = useMemo(() => {
     return students.filter((s) => {
@@ -95,6 +98,43 @@ export function StudentsPage() {
         accessorKey: "id",
         header: "Application ID",
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.id}</span>,
+      },
+      {
+        id: "select",
+        header: () =>
+          role === "admin" ? (
+            <input
+              type="checkbox"
+              aria-label="Select all students"
+              checked={filtered.length > 0 && filtered.every((st) => selectedIds.has(st.id))}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  setSelectedIds(new Set(filtered.map((st) => st.id)));
+                } else {
+                  setSelectedIds(new Set());
+                }
+              }}
+              className="size-4 rounded border-input accent-primary"
+            />
+          ) : null,
+        cell: ({ row }) =>
+          role === "admin" ? (
+            <input
+              type="checkbox"
+              aria-label={`Select ${row.original.name}`}
+              checked={selectedIds.has(row.original.id)}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (e.target.checked) next.add(row.original.id);
+                  else next.delete(row.original.id);
+                  return next;
+                });
+              }}
+              className="size-4 rounded border-input accent-primary"
+            />
+          ) : null,
       },
       {
         accessorKey: "name",
@@ -360,6 +400,47 @@ export function StudentsPage() {
         }
       />
 
+      {role === "admin" && selectedIds.size > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-2.5 text-sm">
+          <span className="font-medium">
+            {selectedIds.size} student{selectedIds.size === 1 ? "" : "s"} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const chosen = filtered.filter((s) => selectedIds.has(s.id));
+                downloadText(
+                  "students-selected.csv",
+                  toCsv(
+                    chosen.map((s) => ({
+                      id: s.id,
+                      name: s.name,
+                      email: s.email,
+                      phone: s.phone1,
+                      country: s.country,
+                      branch: s.branch,
+                      intake: s.intake,
+                      status: s.status,
+                    })),
+                  ),
+                );
+                toast.success(`Exported ${chosen.length} selected student(s)`);
+              }}
+            >
+              <Download className="mr-1.5 size-3.5" /> Export Selected
+            </Button>
+            <Button variant="destructive" size="sm" onClick={() => setBulkDeleteOpen(true)}>
+              Delete Selected
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
+              Clear Selection
+            </Button>
+          </div>
+        </div>
+      )}
+
       <DataTable
         data={filtered}
         columns={columns}
@@ -511,6 +592,44 @@ export function StudentsPage() {
             } else {
               toast.error(res.error || "Failed to delete student from database");
             }
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        onOpenChange={setBulkDeleteOpen}
+        destructive
+        title={`Delete ${selectedIds.size} selected student(s)?`}
+        description={
+          <div>
+            <p>
+              This will permanently delete the selected student records from MongoDB Atlas while
+              preserving audit logs.
+            </p>
+            <ul className="mt-2 max-h-36 list-disc overflow-y-auto pl-5 text-xs text-foreground">
+              {students
+                .filter((s) => selectedIds.has(s.id))
+                .slice(0, 10)
+                .map((s) => (
+                  <li key={s.id}>
+                    {s.name} ({s.id})
+                  </li>
+                ))}
+              {selectedIds.size > 10 && <li>...and {selectedIds.size - 10} more</li>}
+            </ul>
+          </div>
+        }
+        confirmLabel={`Delete ${selectedIds.size} student(s)`}
+        onConfirm={async () => {
+          const ids = Array.from(selectedIds);
+          const res = await bulkDeleteStudents(ids);
+          if (res.ok) {
+            toast.success(`Permanently deleted ${res.count ?? ids.length} student(s)`);
+            setSelectedIds(new Set());
+            setBulkDeleteOpen(false);
+          } else {
+            toast.error(res.error || "Bulk delete failed");
           }
         }}
       />
