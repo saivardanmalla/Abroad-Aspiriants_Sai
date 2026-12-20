@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import { Copy, Download, Printer } from "lucide-react";
 import { toast } from "sonner";
@@ -47,6 +47,7 @@ export function EligibilityReportDialog({
   studentMessage: string;
   onMessageChange: (v: string) => void;
 }) {
+  const [pdfScope, setPdfScope] = useState<"shortlisted" | "eligible" | "all">("shortlisted");
   const uniMap = useMemo(
     () => Object.fromEntries(universities.map((u) => [u.id, u])),
     [universities],
@@ -160,7 +161,19 @@ export function EligibilityReportDialog({
             </div>
           )}
         </div>
-        <div className="flex flex-wrap justify-end gap-2 border-t border-border p-4">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4">
+          <select
+            aria-label="Export scope"
+            className="h-9 rounded-md border bg-background px-2.5 text-sm"
+            value={pdfScope}
+            onChange={(e) => setPdfScope(e.target.value as "shortlisted" | "eligible" | "all")}
+          >
+            <option value="shortlisted">Shortlisted only ({rows.length})</option>
+            <option value="eligible">
+              Eligible only ({matches.filter((m) => m.verdict === "eligible").length})
+            </option>
+            <option value="all">All results ({matches.length})</option>
+          </select>
           <Button variant="outline" onClick={copySummary} disabled={rows.length === 0}>
             <Copy className="size-4" />
             Copy summary
@@ -171,22 +184,36 @@ export function EligibilityReportDialog({
           </Button>
           <Button
             variant="outline"
-            disabled={rows.length === 0}
+            disabled={matches.length === 0}
             onClick={() => {
+              const targetMatches =
+                pdfScope === "shortlisted"
+                  ? rows.map((r) => r.match)
+                  : pdfScope === "eligible"
+                    ? matches.filter((m) => m.verdict === "eligible")
+                    : matches;
               const bytes = buildReportPdf({
                 reportTitle: `Eligibility Report - ${student.name}`,
-                filtersSummary: `${student.country} | Intake: ${student.intake} | Branch: ${student.branch}`,
+                filtersSummary: `${student.country} | Intake: ${student.intake} | Branch: ${student.branch} | Scope: ${pdfScope}`,
                 matchingStudents: 1,
-                applicationsCount: rows.length,
+                applicationsCount: targetMatches.length,
                 universitiesCount: universities.length,
-                rows: rows.map(({ university, match }) => ({
-                  id: university.id,
-                  name: university.name,
-                  country: university.country,
-                  intake: university.intake,
-                  status: `${match.score}% (${verdictLabel(match.verdict)})`,
-                  paymentStatus: university.tuitionFees ? formatINR(university.tuitionFees) : "N/A",
-                })),
+                rows: targetMatches
+                  .map((match) => {
+                    const university = uniMap[match.universityId];
+                    if (!university) return null;
+                    return {
+                      id: university.id,
+                      name: university.name,
+                      country: university.country,
+                      intake: university.intake,
+                      status: `${match.score}% (${verdictLabel(match.verdict)})`,
+                      paymentStatus: university.tuitionFees
+                        ? formatINR(university.tuitionFees)
+                        : "N/A",
+                    };
+                  })
+                  .filter((r): r is NonNullable<typeof r> => r !== null),
               });
               downloadEligibilityReceipt(reportFilename(student, "pdf"), bytes);
               toast.success("Eligibility PDF downloaded");
