@@ -30,6 +30,11 @@ function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    // Pre-warm the Render backend while the user types credentials
+    void fetch("/api/health").catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     if (isLoading || !user) return;
     void navigate({
       to: user.role === "admin" ? "/admin/dashboard" : "/employee/dashboard",

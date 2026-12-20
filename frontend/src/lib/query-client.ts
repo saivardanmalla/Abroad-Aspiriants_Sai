@@ -8,7 +8,8 @@ export const queryClient = new QueryClient({
       retry: 1,
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-      staleTime: 0,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
     },
   },
 });

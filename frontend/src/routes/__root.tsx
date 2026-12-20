@@ -53,7 +53,7 @@ function BackendStudentSync() {
     queryKey: [...STUDENTS_QUERY_KEY, user?.id ?? "anon"],
     queryFn: fetchBackendStudents,
     enabled: isAuthenticated,
-    refetchInterval: 8_000,
+    refetchInterval: 30_000,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
   });

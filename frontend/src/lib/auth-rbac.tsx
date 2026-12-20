@@ -138,8 +138,13 @@ export async function initializeAuthSession(): Promise<void> {
 
   initPromise = (async () => {
     setSessionState({ loading: true, error: null });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch("/api/v1/auth/me", { credentials: "include" });
+      const res = await fetch("/api/v1/auth/me", {
+        credentials: "include",
+        signal: controller.signal,
+      });
       if (res.ok) {
         const data = (await res.json()) as {
           id: string;
@@ -157,11 +162,13 @@ export async function initializeAuthSession(): Promise<void> {
           permissions: data.permissions ?? [],
           error: null,
         });
-        await syncBackendStudentsToStore();
+        void syncBackendStudentsToStore();
         return;
       }
     } catch {
-      // Backend unreachable; keep current in-memory state if any
+      // Backend unreachable or timed out; fall through cleanly
+    } finally {
+      window.clearTimeout(timer);
     }
     const existing = useAppStore.getState().currentUser;
     if (existing) {
@@ -244,7 +251,7 @@ export async function signInWithBackend(input: {
         permissions: data.user.permissions,
         error: null,
       });
-      await syncBackendStudentsToStore();
+      void syncBackendStudentsToStore();
       return { ok: true, user: mapped };
     }
 
