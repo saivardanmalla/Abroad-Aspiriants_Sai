@@ -241,7 +241,7 @@ export async function createBackendPortalToken(input: {
             "Admission",
             "Other",
           ],
-          scopes: ["upload", "view"],
+          scopes: ["documents:read", "documents:upload"],
           max_uploads: 25,
         }),
       },
