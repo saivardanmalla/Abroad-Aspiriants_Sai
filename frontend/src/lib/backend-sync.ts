@@ -225,7 +225,7 @@ export async function createBackendPortalToken(input: {
   if (!isBrowser() || !input.studentBackendId) return null;
   try {
     return await apiRequest<{ token_id: string; portal_token: string; expires_at: string }>(
-      "/documents/upload-tokens",
+      "/documents/portal-tokens",
       {
         method: "POST",
         body: JSON.stringify({
@@ -255,7 +255,7 @@ export async function createBackendPortalToken(input: {
 
 export function revokeBackendPortalToken(tokenId: string | undefined): void {
   if (!isBrowser() || !tokenId) return;
-  void apiRequest(`/documents/upload-tokens/${tokenId}/revoke`, {
+  void apiRequest(`/documents/portal-tokens/${tokenId}/revoke`, {
     method: "POST",
   }).catch(() => undefined);
 }
