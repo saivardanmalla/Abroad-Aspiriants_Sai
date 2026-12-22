@@ -1,6 +1,7 @@
 {
   "name": "app-builder-workspace",
   "private": true,
+  "packageManager": "pnpm@10.6.5",
   "sideEffects": false,
   "type": "module",
   "overrides": {

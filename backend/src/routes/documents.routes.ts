@@ -19,6 +19,8 @@ import {
   uploadDocumentViaPortal,
   verifyOrRejectDocument,
 } from "../services/document.service.js";
+import { z } from "zod";
+import { sendPortalEmail } from "../services/email.service.js";
 import { BadRequestError } from "../utils/errors.js";
 import { createPortalTokenSchema, verifyDocumentSchema } from "../validators/crm.validators.js";
 
@@ -117,6 +119,41 @@ documentsRouter.post(
         reqMeta(req),
       );
       res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+const sendPortalEmailSchema = z.object({
+  to: z.string().email(),
+  subject: z.string().min(1).max(200),
+  message: z.string().min(1).max(5000),
+  portal_url: z.string().url(),
+  student_id: z.string().optional(),
+});
+
+documentsRouter.post(
+  "/portal-tokens/send-email",
+  authenticate(),
+  authorizePermission("upload_tokens.manage"),
+  validateBody(sendPortalEmailSchema),
+  async (req, res, next) => {
+    try {
+      const p = req.principal!;
+      const out = await sendPortalEmail({
+        to: req.body.to,
+        subject: req.body.subject,
+        message: req.body.message,
+        portalUrl: req.body.portal_url,
+        organizationId: p.organizationId,
+        actorId: p.userId,
+        actorEmail: p.email,
+        actorRole: [...p.roles].join(","),
+        studentId: req.body.student_id,
+        ...reqMeta(req),
+      });
+      res.json({ sent: true, ...out });
     } catch (err) {
       next(err);
     }

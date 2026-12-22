@@ -1,4 +1,4 @@
-name: PERN CI
+name: CI
 
 on:
   push:
@@ -12,17 +12,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "22"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: npm run backend:build
       - run: npm run typecheck
-      - run: npm --prefix frontend run typecheck
       - run: npm --prefix backend run typecheck
       - run: npm --prefix database run typecheck
       - run: npm --prefix packages/shared run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run backend:test
+      - run: node ./node_modules/vite/bin/vite.js build

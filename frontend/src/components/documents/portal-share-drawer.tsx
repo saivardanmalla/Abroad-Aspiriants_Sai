@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Mail } from "lucide-react";
+import { apiRequest } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -273,23 +274,25 @@ export function PortalShareDrawer({
                 email={email || student.email}
                 url={portalUrl(portal.token)}
                 onCancel={() => setPhase("created")}
-                onSend={() => {
-                  const targetEmail = email || student.email;
-                  const subject = encodeURIComponent("Abroad Aspirants — Document Upload Portal");
-                  const body = encodeURIComponent(
-                    `Hello ${student.name},\n\nPlease upload your requested documents using this secure portal link:\n${portalUrl(portal.token)}\n`,
-                  );
-                  if (typeof window !== "undefined") {
-                    window.location.href = `mailto:${encodeURIComponent(targetEmail)}?subject=${subject}&body=${body}`;
-                  }
+                onSend={async ({ to, subject, message }) => {
+                  await apiRequest("/documents/portal-tokens/send-email", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      to,
+                      subject,
+                      message,
+                      portal_url: portalUrl(portal.token),
+                      student_id: student.backendId || student.id,
+                    }),
+                  });
                   appendAudit({
                     action: "PORTAL_SHARED",
                     module: "Documents",
                     recordId: student.id,
-                    details: `Shared portal with ${targetEmail}`,
+                    details: `Sent portal email to ${to}`,
                     severity: "SUCCESS",
                   });
-                  toast.success(`Prepared email invite for ${targetEmail}`);
+                  toast.success(`Portal email sent to ${to}`);
                   setPhase("created");
                 }}
               />
@@ -335,31 +338,59 @@ function EmailComposer({
   email: string;
   url: string;
   onCancel: () => void;
-  onSend: () => void;
+  onSend: (payload: { to: string; subject: string; message: string }) => Promise<void>;
 }) {
   const [to, setTo] = useState(email);
   const [subject, setSubject] = useState("Complete your Abroad Aspirants document submission");
   const [message, setMessage] = useState(
     `Hello ${student.name.split(" ")[0]},\n\nPlease use the Abroad Aspirants student document portal to upload your pending documents.\n\nPortal:\n${url}\n\nThank you,\nAbroad Aspirants Student Operations`,
   );
+  const [sending, setSending] = useState(false);
+
+  const handleSend = async () => {
+    const trimmedTo = to.trim();
+    const trimmedSubject = subject.trim();
+    const trimmedMessage = message.trim();
+    if (!trimmedTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedTo)) {
+      toast.error("Please enter a valid recipient email address.");
+      return;
+    }
+    if (!trimmedSubject) {
+      toast.error("Please enter an email subject.");
+      return;
+    }
+    if (!trimmedMessage) {
+      toast.error("Please enter an email message.");
+      return;
+    }
+    setSending(true);
+    try {
+      await onSend({ to: trimmedTo, subject: trimmedSubject, message: trimmedMessage });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to send email");
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <div className="grid gap-4">
       <h3 className="font-semibold">Send document portal</h3>
       <FormField label="To">
-        <Input value={to} onChange={(e) => setTo(e.target.value)} />
+        <Input value={to} onChange={(e) => setTo(e.target.value)} disabled={sending} />
       </FormField>
       <FormField label="Subject">
-        <Input value={subject} onChange={(e) => setSubject(e.target.value)} />
+        <Input value={subject} onChange={(e) => setSubject(e.target.value)} disabled={sending} />
       </FormField>
       <FormField label="Message">
-        <Textarea rows={8} value={message} onChange={(e) => setMessage(e.target.value)} />
+        <Textarea rows={8} value={message} onChange={(e) => setMessage(e.target.value)} disabled={sending} />
       </FormField>
       <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={onCancel}>
+        <Button variant="outline" onClick={onCancel} disabled={sending}>
           Cancel
         </Button>
-        <Button onClick={onSend}>
-          <Mail className="size-4" /> Send email
+        <Button onClick={handleSend} disabled={sending}>
+          <Mail className="size-4" /> {sending ? "Sending..." : "Send email"}
         </Button>
       </div>
     </div>
