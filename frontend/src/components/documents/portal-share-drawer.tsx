@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Mail } from "lucide-react";
 import { apiRequest } from "@/lib/api-client";
-import { createBackendPortalToken } from "@/lib/backend-sync";
+import { createBackendPortalToken, revokeBackendPortalToken } from "@/lib/backend-sync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -276,11 +276,30 @@ export function PortalShareDrawer({
                 onDone={() => onOpenChange(false)}
                 onPrint={() => printPortalInstructions(student, portal, stats)}
                 onRegenerate={() => {
-                  const next = regeneratePortal(portal.id);
-                  if (next) {
+                  void (async () => {
+                    const studentBackendId = student.backendId || student.id;
+                    const issued = await createBackendPortalToken({
+                      studentBackendId,
+                      expiresInHours: 72,
+                    });
+                    if (!issued) {
+                      return;
+                    }
+                    if (portal.backendTokenId) {
+                      revokeBackendPortalToken(portal.backendTokenId);
+                    }
+                    const next = createPortal({
+                      studentId: student.id,
+                      accessMethod: "link_only",
+                      expiresAt: issued.expires_at,
+                      permissions: portal.permissions,
+                      token: issued.portal_token,
+                      backendTokenId: issued.token_id,
+                    });
+                    revokePortal(portal.id);
                     setPortalId(next.id);
-                    toast.success("Portal created");
-                  }
+                    toast.success("Portal regenerated");
+                  })();
                 }}
               />
             )}

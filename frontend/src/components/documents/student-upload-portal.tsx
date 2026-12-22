@@ -10,6 +10,7 @@ import { DocumentPreview } from "@/components/documents/document-preview";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { documentStats, isOverdue, isSubmitted, portalEffectiveStatus } from "@/lib/documents";
 import { formatShortDate } from "@/lib/format";
+import { apiRequest, ApiError } from "@/lib/api-client";
 import { useAppStore } from "@/lib/store";
 import type { StudentDocument } from "@/lib/types";
 import { toast } from "sonner";
@@ -58,34 +59,22 @@ export function StudentUploadPortal({ token }: { token: string }) {
   const [remoteUploading, setRemoteUploading] = useState(false);
 
   useEffect(() => {
-    if (portal && student) return;
     let cancelled = false;
-    void fetch(`/api/v1/documents/portal/${encodeURIComponent(token)}`)
-      .then(async (res) => {
+    setRemoteState({ status: "loading" });
+    void apiRequest<{
+      student: { first_name: string; last_name: string; intake: string };
+      documents: Array<{
+        id: string;
+        title: string;
+        category: string;
+        document_type: string;
+        status: string;
+      }>;
+      allowed_categories: string[];
+      expires_at: string;
+    }>(`/documents/portal/${encodeURIComponent(token)}`, { method: "GET" }, false)
+      .then((data) => {
         if (cancelled) return;
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { detail?: string };
-          const detail = (body.detail ?? "").toLowerCase();
-          const kind = detail.includes("expired")
-            ? "expired"
-            : detail.includes("revoked")
-              ? "revoked"
-              : "invalid";
-          setRemoteState({ status: "error", kind, message: body.detail || "Invalid portal link." });
-          return;
-        }
-        const data = (await res.json()) as {
-          student: { first_name: string; last_name: string; intake: string };
-          documents: Array<{
-            id: string;
-            title: string;
-            category: string;
-            document_type: string;
-            status: string;
-          }>;
-          allowed_categories: string[];
-          expires_at: string;
-        };
         setRemoteState({
           status: "ready",
           studentName: `${data.student.first_name} ${data.student.last_name}`.trim(),
@@ -98,15 +87,22 @@ export function StudentUploadPortal({ token }: { token: string }) {
           setRemoteCategory(data.allowed_categories[0]!);
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          setRemoteState({ status: "error", kind: "invalid", message: "Unable to verify portal link." });
-        }
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message =
+          err instanceof ApiError ? err.detail : "Unable to verify portal link.";
+        const detail = message.toLowerCase();
+        const kind = detail.includes("expired")
+          ? "expired"
+          : detail.includes("revoked")
+            ? "revoked"
+            : "invalid";
+        setRemoteState({ status: "error", kind, message });
       });
     return () => {
       cancelled = true;
     };
-  }, [portal, student, token]);
+  }, [token]);
 
   const touched = useRef(false);
   useEffect(() => {
