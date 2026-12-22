@@ -242,6 +242,8 @@ export interface AppStore {
     email?: string;
     expiresAt?: string;
     permissions?: PortalPermissions;
+    token?: string;
+    backendTokenId?: string;
   }) => StudentDocumentPortal;
   updatePortal: (id: string, patch: Partial<StudentDocumentPortal>) => void;
   revokePortal: (id: string) => void;
@@ -1952,12 +1954,13 @@ export const useAppStore = create<AppStore>()(
       },
       createPortal: (input) => {
         const now = new Date().toISOString();
-        const portal: StudentDocumentPortal = {
+        const portal: StudentDocumentPortal & { backendTokenId?: string } = {
           id: uid("PRT"),
           studentId: input.studentId,
           accessMethod: "link_only",
           email: undefined,
-          token: generatePortalToken(),
+          token: input.token ?? generatePortalToken(),
+          backendTokenId: input.backendTokenId,
           status: "active",
           expiresAt: input.expiresAt,
           permissions: input.permissions ?? { ...DEFAULT_PORTAL_PERMISSIONS },
@@ -1985,7 +1988,7 @@ export const useAppStore = create<AppStore>()(
           ],
         }));
         const targetStudent = get().students.find((st) => st.id === input.studentId);
-        if (targetStudent?.backendId) {
+        if (!input.backendTokenId && targetStudent?.backendId) {
           void createBackendPortalToken({ studentBackendId: targetStudent.backendId }).then(
             (issued) => {
               if (!issued) return;

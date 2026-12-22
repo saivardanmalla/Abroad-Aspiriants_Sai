@@ -938,6 +938,7 @@ export interface StudentDocumentPortal {
   accessMethod: PortalAccessMethod;
   email?: string;
   token: string;
+  backendTokenId?: string;
   status: PortalStatus;
   expiresAt?: string;
   permissions: PortalPermissions;

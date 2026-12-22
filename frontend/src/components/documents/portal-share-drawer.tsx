@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Mail } from "lucide-react";
 import { apiRequest } from "@/lib/api-client";
+import { createBackendPortalToken } from "@/lib/backend-sync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -107,17 +108,34 @@ export function PortalShareDrawer({
     window.setTimeout(() => setTicks([true, false, false]), 280);
     window.setTimeout(() => setTicks([true, true, false]), 560);
     window.setTimeout(() => setTicks([true, true, true]), 840);
-    window.setTimeout(() => {
+    void (async () => {
+      const studentBackendId = student.backendId || student.id;
+      const targetExpiresAt = expiryFromPreset(
+        expiry,
+        customExpiry ? new Date(customExpiry).toISOString() : undefined,
+      );
+      const expiresInHours = targetExpiresAt
+        ? Math.max(1, Math.min(720, Math.round((new Date(targetExpiresAt).getTime() - Date.now()) / 3600000)))
+        : 72;
+
+      const issued = await createBackendPortalToken({
+        studentBackendId,
+        expiresInHours,
+      });
+      if (!issued) {
+        setPhase("form");
+        return;
+      }
+
       let next = portal;
       if (!existingPortal || !next || next.status !== "active") {
         next = createPortal({
           studentId: student.id,
           accessMethod: "link_only",
-          expiresAt: expiryFromPreset(
-            expiry,
-            customExpiry ? new Date(customExpiry).toISOString() : undefined,
-          ),
+          expiresAt: issued.expires_at,
           permissions,
+          token: issued.portal_token,
+          backendTokenId: issued.token_id,
         });
         setPortalId(next.id);
       } else {
@@ -125,16 +143,15 @@ export function PortalShareDrawer({
           accessMethod: "link_only",
           email: undefined,
           permissions,
-          expiresAt: expiryFromPreset(
-            expiry,
-            customExpiry ? new Date(customExpiry).toISOString() : undefined,
-          ),
+          token: issued.portal_token,
+          expiresAt: issued.expires_at,
+          backendTokenId: issued.token_id,
           status: "active",
         });
       }
       setPhase("created");
       toast.success("Portal created");
-    }, 1100);
+    })();
   }
 
   return (

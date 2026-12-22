@@ -90,7 +90,7 @@ export const updateApplicationStatusSchema = z.object({
 });
 
 export const createPortalTokenSchema = z.object({
-  student_id: z.string().uuid(),
+  student_id: z.string().min(1),
   expires_in_hours: z.number().int().min(1).max(720).default(72),
   allowed_categories: z
     .array(z.enum(DOCUMENT_CATEGORIES))
