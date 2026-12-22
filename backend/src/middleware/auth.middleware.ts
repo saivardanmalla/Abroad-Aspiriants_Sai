@@ -405,11 +405,46 @@ export function validateUploadToken() {
         revoked_at: Date | string | null;
       }>(COLLECTIONS.documentUploadTokens);
 
-      const rec = await tokensCol.findOne({ token_hash: digest }, { projection: { _id: 0 } });
-      if (!rec || rec.revoked_at) {
+      const rec = await tokensCol.findOne(
+        { token_hash: digest },
+        { projection: { _id: 0 }, readPreference: "primary" },
+      );
+      if (!rec) {
+        console.info(
+          JSON.stringify({
+            event: "portal.validate",
+            request_id: req.requestId ?? null,
+            outcome: "not_found",
+            found: false,
+          }),
+        );
+        throw new UnauthorizedError("Invalid or revoked upload portal token");
+      }
+      if (rec.revoked_at) {
+        console.info(
+          JSON.stringify({
+            event: "portal.validate",
+            request_id: req.requestId ?? null,
+            token_id: rec.id,
+            outcome: "revoked",
+            found: true,
+            revoked: true,
+          }),
+        );
         throw new UnauthorizedError("Invalid or revoked upload portal token");
       }
       if (new Date(rec.expires_at).getTime() <= Date.now()) {
+        console.info(
+          JSON.stringify({
+            event: "portal.validate",
+            request_id: req.requestId ?? null,
+            token_id: rec.id,
+            outcome: "expired",
+            found: true,
+            revoked: false,
+            expired: true,
+          }),
+        );
         throw new UnauthorizedError("Upload portal token expired");
       }
 
