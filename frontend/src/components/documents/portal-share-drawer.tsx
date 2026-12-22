@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Mail } from "lucide-react";
 import { apiRequest } from "@/lib/api-client";
 import { createBackendPortalToken, revokeBackendPortalToken } from "@/lib/backend-sync";
@@ -82,6 +82,7 @@ export function PortalShareDrawer({
   const [ticks, setTicks] = useState([false, false, false]);
   const [portalId, setPortalId] = useState(existing?.id);
   const [revokeOpen, setRevokeOpen] = useState(false);
+  const actionInFlight = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -103,54 +104,60 @@ export function PortalShareDrawer({
   const expiresLabel = portal?.expiresAt ? formatShortDate(portal.expiresAt) : "Never";
 
   function simulateCreate(existingPortal = false) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     setPhase("creating");
     setTicks([false, false, false]);
     window.setTimeout(() => setTicks([true, false, false]), 280);
     window.setTimeout(() => setTicks([true, true, false]), 560);
     window.setTimeout(() => setTicks([true, true, true]), 840);
     void (async () => {
-      const studentBackendId = student.backendId || student.id;
-      const targetExpiresAt = expiryFromPreset(
-        expiry,
-        customExpiry ? new Date(customExpiry).toISOString() : undefined,
-      );
-      const expiresInHours = targetExpiresAt
-        ? Math.max(1, Math.min(720, Math.round((new Date(targetExpiresAt).getTime() - Date.now()) / 3600000)))
-        : 72;
+      try {
+        const studentBackendId = student.backendId || student.id;
+        const targetExpiresAt = expiryFromPreset(
+          expiry,
+          customExpiry ? new Date(customExpiry).toISOString() : undefined,
+        );
+        const expiresInHours = targetExpiresAt
+          ? Math.max(1, Math.min(720, Math.round((new Date(targetExpiresAt).getTime() - Date.now()) / 3600000)))
+          : 72;
 
-      const issued = await createBackendPortalToken({
-        studentBackendId,
-        expiresInHours,
-      });
-      if (!issued) {
-        setPhase("form");
-        return;
-      }
+        const issued = await createBackendPortalToken({
+          studentBackendId,
+          expiresInHours,
+        });
+        if (!issued) {
+          setPhase("form");
+          return;
+        }
 
-      let next = portal;
-      if (!existingPortal || !next || next.status !== "active") {
-        next = createPortal({
-          studentId: student.id,
-          accessMethod: "link_only",
-          expiresAt: issued.expires_at,
-          permissions,
-          token: issued.portal_token,
-          backendTokenId: issued.token_id,
-        });
-        setPortalId(next.id);
-      } else {
-        updatePortal(next.id, {
-          accessMethod: "link_only",
-          email: undefined,
-          permissions,
-          token: issued.portal_token,
-          expiresAt: issued.expires_at,
-          backendTokenId: issued.token_id,
-          status: "active",
-        });
+        let next = portal;
+        if (!existingPortal || !next || next.status !== "active") {
+          next = createPortal({
+            studentId: student.id,
+            accessMethod: "link_only",
+            expiresAt: issued.expires_at,
+            permissions,
+            token: issued.portal_token,
+            backendTokenId: issued.token_id,
+          });
+          setPortalId(next.id);
+        } else {
+          updatePortal(next.id, {
+            accessMethod: "link_only",
+            email: undefined,
+            permissions,
+            token: issued.portal_token,
+            expiresAt: issued.expires_at,
+            backendTokenId: issued.token_id,
+            status: "active",
+          });
+        }
+        setPhase("created");
+        toast.success("Portal created");
+      } finally {
+        actionInFlight.current = false;
       }
-      setPhase("created");
-      toast.success("Portal created");
     })();
   }
 
@@ -276,29 +283,35 @@ export function PortalShareDrawer({
                 onDone={() => onOpenChange(false)}
                 onPrint={() => printPortalInstructions(student, portal, stats)}
                 onRegenerate={() => {
+                  if (actionInFlight.current) return;
+                  actionInFlight.current = true;
                   void (async () => {
-                    const studentBackendId = student.backendId || student.id;
-                    const issued = await createBackendPortalToken({
-                      studentBackendId,
-                      expiresInHours: 72,
-                    });
-                    if (!issued) {
-                      return;
+                    try {
+                      const studentBackendId = student.backendId || student.id;
+                      const issued = await createBackendPortalToken({
+                        studentBackendId,
+                        expiresInHours: 72,
+                      });
+                      if (!issued) {
+                        return;
+                      }
+                      if (portal.backendTokenId) {
+                        revokeBackendPortalToken(portal.backendTokenId);
+                      }
+                      const next = createPortal({
+                        studentId: student.id,
+                        accessMethod: "link_only",
+                        expiresAt: issued.expires_at,
+                        permissions: portal.permissions,
+                        token: issued.portal_token,
+                        backendTokenId: issued.token_id,
+                      });
+                      revokePortal(portal.id);
+                      setPortalId(next.id);
+                      toast.success("Portal regenerated");
+                    } finally {
+                      actionInFlight.current = false;
                     }
-                    if (portal.backendTokenId) {
-                      revokeBackendPortalToken(portal.backendTokenId);
-                    }
-                    const next = createPortal({
-                      studentId: student.id,
-                      accessMethod: "link_only",
-                      expiresAt: issued.expires_at,
-                      permissions: portal.permissions,
-                      token: issued.portal_token,
-                      backendTokenId: issued.token_id,
-                    });
-                    revokePortal(portal.id);
-                    setPortalId(next.id);
-                    toast.success("Portal regenerated");
                   })();
                 }}
               />
