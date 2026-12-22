@@ -639,6 +639,29 @@ export const useAppStore = create<AppStore>()(
           set((s) => ({
             students: s.students.map((st) => (st.id === student.id ? { ...st, backendId } : st)),
           }));
+          const pendingPortals = get().portals.filter(
+            (p) =>
+              p.studentId === student.id &&
+              p.status === "active" &&
+              !(p as StudentDocumentPortal & { backendTokenId?: string }).backendTokenId,
+          );
+          for (const p of pendingPortals) {
+            void createBackendPortalToken({ studentBackendId: backendId }).then((issued) => {
+              if (!issued) return;
+              set((s) => ({
+                portals: s.portals.map((cur) =>
+                  cur.id === p.id
+                    ? {
+                        ...cur,
+                        token: issued.portal_token,
+                        expiresAt: issued.expires_at,
+                        backendTokenId: issued.token_id,
+                      }
+                    : cur,
+                ),
+              }));
+            });
+          }
         });
         return student;
       },
