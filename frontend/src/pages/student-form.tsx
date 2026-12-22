@@ -713,12 +713,7 @@ export function StudentFormPage({ studentId }: { studentId?: string }) {
   function saveAndPortal() {
     if (!guardRequired()) return;
     const created = persistStudent();
-    createPortal({
-      studentId: created.id,
-      accessMethod: "link_only",
-    });
     setPortalStudent(created);
-    toast.success("Portal created");
   }
 
   const counselors = useMemo(
