@@ -218,6 +218,50 @@ export async function syncBulkDeleteStudents(backendIds: string[]): Promise<void
   });
 }
 
+export function syncCreateLead(input: {
+  name: string;
+  email?: string;
+  phone: string;
+  country?: string;
+  source?: string;
+  notes?: string;
+}): void {
+  if (!isBrowser()) return;
+  void apiRequest("/leads", {
+    method: "POST",
+    body: JSON.stringify({
+      full_name: input.name,
+      email: input.email || undefined,
+      phone: input.phone,
+      target_country: input.country || "Germany",
+      source: input.source || "Website",
+      notes: input.notes || undefined,
+    }),
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "Failed to save lead to database";
+    toast.error(`Lead sync failed: ${msg}`);
+  });
+}
+
+export function syncCreateUniversity(input: {
+  name: string;
+  country: string;
+  city?: string;
+}): void {
+  if (!isBrowser()) return;
+  void apiRequest("/universities", {
+    method: "POST",
+    body: JSON.stringify({
+      name: input.name,
+      country: input.country,
+      city: input.city || undefined,
+    }),
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "Failed to save university to database";
+    toast.error(`University sync failed: ${msg}`);
+  });
+}
+
 export async function createBackendPortalToken(input: {
   studentBackendId: string;
   expiresInHours?: number;
