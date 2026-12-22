@@ -77,9 +77,12 @@ export function StudentUploadPortal({ token }: { token: string }) {
         if (cancelled) return;
         setRemoteState({
           status: "ready",
-          studentName: `${data.student.first_name} ${data.student.last_name}`.trim(),
-          intake: data.student.intake,
-          expiresAt: data.expires_at,
+          studentName: [data.student.first_name, data.student.last_name]
+            .filter((part) => typeof part === "string" && part.trim().length > 0 && part !== "undefined")
+            .join(" ")
+            .trim() || "Student",
+          intake: data.student.intake || "",
+          expiresAt: data.expires_at || "",
           allowedCategories: data.allowed_categories ?? [],
           documents: data.documents ?? [],
         });
@@ -145,23 +148,18 @@ export function StudentUploadPortal({ token }: { token: string }) {
             document_type: remoteTitle || remoteCategory,
             title: remoteTitle || remoteFile.name,
           });
-          const res = await fetch(
-            `/api/v1/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
+          const uploaded = await apiRequest<{
+            document_id: string;
+            file_name: string;
+          }>(
+            `/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
             {
               method: "POST",
               headers: { "Content-Type": remoteFile.type || "application/pdf" },
               body: remoteFile,
             },
+            false,
           );
-          if (!res.ok) {
-            const err = (await res.json().catch(() => ({}))) as { detail?: string };
-            toast.error(err.detail || "Upload failed");
-            return;
-          }
-          const uploaded = (await res.json()) as {
-            document_id: string;
-            file_name: string;
-          };
           toast.success(`${uploaded.file_name} uploaded securely`);
           setRemoteFile(null);
           setRemoteState((prev) =>
@@ -181,8 +179,9 @@ export function StudentUploadPortal({ token }: { token: string }) {
                 }
               : prev,
           );
-        } catch {
-          toast.error("Network error while uploading document");
+        } catch (err: unknown) {
+          const msg = err instanceof ApiError ? err.detail : "Network error while uploading document";
+          toast.error(msg);
         } finally {
           setRemoteUploading(false);
         }
@@ -199,7 +198,10 @@ export function StudentUploadPortal({ token }: { token: string }) {
           <Card className="p-5">
             <h1 className="text-lg font-semibold">{remoteState.studentName}</h1>
             <p className="text-sm text-muted-foreground">
-              Intake: {remoteState.intake} · Expires {formatShortDate(remoteState.expiresAt)}
+              {remoteState.intake ? `Intake: ${remoteState.intake}` : "Student Document Portal"}
+              {remoteState.expiresAt && formatShortDate(remoteState.expiresAt)
+                ? ` · Expires ${formatShortDate(remoteState.expiresAt)}`
+                : ""}
             </p>
           </Card>
           <Card className="grid gap-3 p-5">
