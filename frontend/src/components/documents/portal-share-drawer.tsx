@@ -280,11 +280,7 @@ export function PortalShareDrawer({
                     `Hello ${student.name},\n\nPlease upload your requested documents using this secure portal link:\n${portalUrl(portal.token)}\n`,
                   );
                   if (typeof window !== "undefined") {
-                    window.open(
-                      `mailto:${encodeURIComponent(targetEmail)}?subject=${subject}&body=${body}`,
-                      "_blank",
-                      "noopener",
-                    );
+                    window.location.href = `mailto:${encodeURIComponent(targetEmail)}?subject=${subject}&body=${body}`;
                   }
                   appendAudit({
                     action: "PORTAL_SHARED",

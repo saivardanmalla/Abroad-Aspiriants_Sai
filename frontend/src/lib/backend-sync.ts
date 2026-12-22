@@ -2,7 +2,6 @@ import { toast } from "sonner";
 import { ApiError, apiRequest } from "@/lib/api-client";
 import { STUDENTS_QUERY_KEY, queryClient } from "@/lib/query-client";
 import type { Student } from "@/lib/types";
-
 interface BackendStudentRow {
   id: string;
   student_code: string;
@@ -275,16 +274,6 @@ export async function createBackendPortalToken(input: {
         body: JSON.stringify({
           student_id: input.studentBackendId,
           expires_in_hours: input.expiresInHours ?? 72,
-          allowed_categories: [
-            "Academic",
-            "Identity",
-            "Language",
-            "Financial",
-            "Visa",
-            "German Specific",
-            "Admission",
-            "Other",
-          ],
           scopes: ["documents:read", "documents:upload"],
           max_uploads: 25,
         }),
