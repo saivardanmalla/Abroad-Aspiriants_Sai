@@ -296,7 +296,7 @@ export function PortalShareDrawer({
                         return;
                       }
                       if (portal.backendTokenId) {
-                        revokeBackendPortalToken(portal.backendTokenId);
+                        await revokeBackendPortalToken(portal.backendTokenId);
                       }
                       const next = createPortal({
                         studentId: student.id,

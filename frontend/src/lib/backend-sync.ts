@@ -286,9 +286,16 @@ export async function createBackendPortalToken(input: {
   }
 }
 
-export function revokeBackendPortalToken(tokenId: string | undefined): void {
-  if (!isBrowser() || !tokenId) return;
-  void apiRequest(`/documents/portal-tokens/${tokenId}/revoke`, {
-    method: "POST",
-  }).catch(() => undefined);
+export async function revokeBackendPortalToken(tokenId: string | undefined): Promise<boolean> {
+  if (!isBrowser() || !tokenId) return false;
+  try {
+    await apiRequest(`/documents/portal-tokens/${tokenId}/revoke`, {
+      method: "POST",
+    });
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to revoke portal link";
+    toast.error(`Portal revoke failed: ${msg}`);
+    return false;
+  }
 }
