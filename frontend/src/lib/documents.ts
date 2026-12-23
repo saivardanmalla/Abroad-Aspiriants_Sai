@@ -210,33 +210,33 @@ export const DOCUMENT_TYPE_CATALOG: Array<{
   requiredByDefault: boolean;
   countries?: Country[];
 }> = [
-  ...MASTER_DOCUMENT_CHECKLIST.map((item) => ({
-    type: item.name,
-    category: item.category,
-    requiredByDefault: item.required,
-  })),
-  // Legacy aliases for backward compatibility
-  { type: "Passport", category: "Identity", requiredByDefault: true },
-  { type: "Photo", category: "Identity", requiredByDefault: false },
-  { type: "National ID", category: "Identity", requiredByDefault: false },
-  { type: "Degree Certificate", category: "Academic", requiredByDefault: true },
-  { type: "Transcript", category: "Academic", requiredByDefault: true },
-  { type: "Provisional Certificate", category: "Academic", requiredByDefault: false },
-  { type: "Language Certificate", category: "Language", requiredByDefault: true },
-  { type: "IELTS Certificate", category: "Language", requiredByDefault: false },
-  { type: "TOEFL Certificate", category: "Language", requiredByDefault: false },
-  { type: "German Language Certificate", category: "Language", requiredByDefault: false },
-  { type: "Financial Proof", category: "Financial", requiredByDefault: false },
-  { type: "Blocked Account Proof", category: "Financial", requiredByDefault: false },
-  { type: "SOP", category: "Application", requiredByDefault: false },
-  { type: "LOR", category: "Application", requiredByDefault: false },
-  { type: "CV", category: "Application", requiredByDefault: false },
-  { type: "APS Documents", category: "Application", requiredByDefault: false },
-  { type: "Uni-Assist Documents", category: "Application", requiredByDefault: false },
-  { type: "University Offer Letter", category: "University", requiredByDefault: false },
-  { type: "Visa Application Form", category: "Visa", requiredByDefault: false },
-  { type: "Other", category: "Other", requiredByDefault: false },
-];
+    ...MASTER_DOCUMENT_CHECKLIST.map((item) => ({
+      type: item.name,
+      category: item.category,
+      requiredByDefault: item.required,
+    })),
+    // Legacy aliases for backward compatibility
+    { type: "Passport", category: "Identity", requiredByDefault: true },
+    { type: "Photo", category: "Identity", requiredByDefault: false },
+    { type: "National ID", category: "Identity", requiredByDefault: false },
+    { type: "Degree Certificate", category: "Academic", requiredByDefault: true },
+    { type: "Transcript", category: "Academic", requiredByDefault: true },
+    { type: "Provisional Certificate", category: "Academic", requiredByDefault: false },
+    { type: "Language Certificate", category: "Language", requiredByDefault: true },
+    { type: "IELTS Certificate", category: "Language", requiredByDefault: false },
+    { type: "TOEFL Certificate", category: "Language", requiredByDefault: false },
+    { type: "German Language Certificate", category: "Language", requiredByDefault: false },
+    { type: "Financial Proof", category: "Financial", requiredByDefault: false },
+    { type: "Blocked Account Proof", category: "Financial", requiredByDefault: false },
+    { type: "SOP", category: "Application", requiredByDefault: false },
+    { type: "LOR", category: "Application", requiredByDefault: false },
+    { type: "CV", category: "Application", requiredByDefault: false },
+    { type: "APS Documents", category: "Application", requiredByDefault: false },
+    { type: "Uni-Assist Documents", category: "Application", requiredByDefault: false },
+    { type: "University Offer Letter", category: "University", requiredByDefault: false },
+    { type: "Visa Application Form", category: "Visa", requiredByDefault: false },
+    { type: "Other", category: "Other", requiredByDefault: false },
+  ];
 
 /** 26 Unified Document Rules for Abroad Aspirants. Same checklist for all countries. */
 export const GENERIC_DOCUMENT_RULES: Array<{

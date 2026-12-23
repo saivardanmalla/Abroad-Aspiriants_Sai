@@ -9,7 +9,6 @@ Prompts are often short and casual — read intent generously and ship a
 theirs; the rules below name the file to open at each point it matters.
 
 ---
-
 ## Skills (in `.grok/skills/` — consult BEFORE building)
 
 Skills are auto-listed with trigger words; open the matching `SKILL.md` (plus
