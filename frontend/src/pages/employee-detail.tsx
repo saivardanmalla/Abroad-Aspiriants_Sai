@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { apiRequest, ApiError } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -163,8 +164,24 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                   disabled={currentUser?.role !== "admin" || employee.role === "admin"}
                   onCheckedChange={(v) => {
                     if (currentUser?.role !== "admin" || employee.role !== "employee") return;
-                    updateEmployee(employee.id, { canViewPayments: v });
-                    toast.success(v ? "Payments access granted" : "Payments access removed");
+                    void (async () => {
+                      try {
+                        await apiRequest(`/employees/${encodeURIComponent(employee.id)}/permissions`, {
+                          method: "PUT",
+                          body: JSON.stringify({
+                            permissions: v ? ["payments.read"] : [],
+                          }),
+                        });
+                        updateEmployee(employee.id, { canViewPayments: v });
+                        toast.success(v ? "Payments access granted" : "Payments access removed");
+                      } catch (err: unknown) {
+                        toast.error(
+                          err instanceof ApiError
+                            ? err.detail
+                            : "Failed to update employee permissions in database.",
+                        );
+                      }
+                    })();
                   }}
                 />
               </div>
