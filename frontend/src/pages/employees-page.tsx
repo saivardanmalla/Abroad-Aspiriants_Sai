@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { apiRequest, ApiError } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus } from "lucide-react";
@@ -135,15 +136,58 @@ export function EmployeesPage() {
     setError("");
   }
 
-  function submit(e: FormEvent) {
+  const [submitting, setSubmitting] = useState(false);
+
+  async function submit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     if (currentUser?.role !== "admin") {
       setError("Only an administrator can add employees.");
       return;
     }
-    const result = createEmployee(form);
+    const email = form.email.trim().toLowerCase();
+    const fullName = form.name.trim();
+    const password = form.password;
+    if (!fullName || fullName.length < 2) {
+      setError("Name must be at least 2 characters.");
+      return;
+    }
+    if (!email.includes("@")) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await apiRequest("/employees", {
+        method: "POST",
+        body: JSON.stringify({
+          email,
+          full_name: fullName,
+          password,
+          role: "employee",
+          department: form.department.trim() || "Counseling",
+          designation: form.title.trim() || "Counselor",
+          phone: form.phone.trim() || undefined,
+        }),
+      });
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError ? err.detail : "Failed to create employee account in database.",
+      );
+      setSubmitting(false);
+      return;
+    }
+    const result = createEmployee({ ...form, email, name: fullName, password: "" });
+    setSubmitting(false);
     if (!result.ok) {
-      setError(result.error);
+      toast.success(`${fullName} can sign in`);
+      setOpen(false);
+      setForm(EMPTY);
       return;
     }
     toast.success(`${result.employee.name} can sign in`);

@@ -1499,7 +1499,7 @@ export const useAppStore = create<AppStore>()(
         const password = input.password;
         if (!name) return { ok: false, error: "Name is required." };
         if (!email.includes("@")) return { ok: false, error: "Enter a valid email." };
-        if (password.trim().length < 4)
+        if (password && password.trim().length < 4)
           return { ok: false, error: "Password must be at least 4 characters." };
         if (state.employees.some((e) => e.email.toLowerCase() === email)) {
           return { ok: false, error: "An employee with this email already exists." };
