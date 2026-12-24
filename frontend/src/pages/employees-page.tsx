@@ -313,6 +313,8 @@ export function EmployeesPage() {
                   disabled={currentUser?.role !== "admin"}
                   onCheckedChange={(allowed) => {
                     if (currentUser?.role !== "admin") return;
+                    const previous = employee.canViewPayments === true;
+                    updateEmployee(employee.id, { canViewPayments: allowed });
                     void (async () => {
                       try {
                         const basePerms = [
@@ -332,13 +334,13 @@ export function EmployeesPage() {
                             permissions: allowed ? [...basePerms, "payments.read"] : basePerms,
                           }),
                         });
-                        updateEmployee(employee.id, { canViewPayments: allowed });
                         toast.success(
                           allowed
                             ? `${employee.name} can now open Payments`
                             : `${employee.name} can no longer open Payments`,
                         );
                       } catch (err: unknown) {
+                        updateEmployee(employee.id, { canViewPayments: previous });
                         toast.error(
                           err instanceof ApiError
                             ? err.detail
