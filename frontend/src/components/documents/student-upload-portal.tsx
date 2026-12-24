@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Upload } from "lucide-react";
+import { Check, Loader2, Upload } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -62,8 +62,18 @@ export function StudentUploadPortal({ token }: { token: string }) {
   const [remoteFile, setRemoteFile] = useState<File | null>(null);
   const [remoteCategory, setRemoteCategory] = useState("Identity");
   const [remoteTitle, setRemoteTitle] = useState("Passport");
-  const [uploadingItemName, setUploadingItemName] = useState<string | null>(null);
+  const [uploadingItems, setUploadingItems] = useState<Record<string, boolean>>({});
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const previewUrlsRef = useRef<Record<string, string>>({});
+  previewUrlsRef.current = previewUrls;
+
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(previewUrlsRef.current)) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,7 +157,8 @@ export function StudentUploadPortal({ token }: { token: string }) {
     if (remoteState.status === "ready") {
       async function handleRemoteUpload() {
         if (!remoteFile) return;
-        setUploadingItemName(remoteTitle || remoteFile.name);
+        const uploadKey = remoteTitle || remoteFile.name;
+        setUploadingItems((prev) => ({ ...prev, [uploadKey]: true }));
         try {
           const qs = new URLSearchParams({
             file_name: remoteFile.name,
@@ -190,7 +201,11 @@ export function StudentUploadPortal({ token }: { token: string }) {
           const msg = err instanceof ApiError ? err.detail : "Network error while uploading document";
           toast.error(msg);
         } finally {
-          setUploadingItemName(null);
+          setUploadingItems((prev) => {
+            const next = { ...prev };
+            delete next[uploadKey];
+            return next;
+          });
         }
       }
 
@@ -205,7 +220,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
           const pct = totalCount ? Math.round((uploadedCount / totalCount) * 100) : 0;
 
           async function uploadChecklistItem(item: { name: string; category: string }, file: File) {
-            setUploadingItemName(item.name);
+            setUploadingItems((prev) => ({ ...prev, [item.name]: true }));
             try {
               const qs = new URLSearchParams({
                 file_name: file.name,
@@ -227,7 +242,10 @@ export function StudentUploadPortal({ token }: { token: string }) {
               );
               toast.success(`${item.name} uploaded securely`);
               const objectUrl = URL.createObjectURL(file);
-              setPreviewUrls((prev) => ({ ...prev, [item.name]: objectUrl }));
+              setPreviewUrls((prev) => {
+                if (prev[item.name]) URL.revokeObjectURL(prev[item.name]!);
+                return { ...prev, [item.name]: objectUrl };
+              });
               setRemoteState((prev) =>
                 prev.status === "ready"
                   ? {
@@ -250,7 +268,11 @@ export function StudentUploadPortal({ token }: { token: string }) {
                 err instanceof ApiError ? err.detail : "Network error while uploading document";
               toast.error(msg);
             } finally {
-              setUploadingItemName(null);
+              setUploadingItems((prev) => {
+                const next = { ...prev };
+                delete next[item.name];
+                return next;
+              });
             }
           }
 
@@ -313,6 +335,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
                       (d.document_type || "").trim().toLowerCase() ===
                         item.name.trim().toLowerCase(),
                   );
+                  const isItemUploading = Boolean(uploadingItems[item.name]);
                   return (
                     <Card key={item.name} className="flex flex-col gap-3 p-4">
                       <div className="flex items-start justify-between gap-3">
@@ -329,9 +352,21 @@ export function StudentUploadPortal({ token }: { token: string }) {
                         </span>
                       </div>
                       <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                        <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
-                          <Upload className="size-3.5" />
-                          {uploadingItemName === item.name
+                        <label
+                          aria-busy={isItemUploading}
+                          className={cn(
+                            "inline-flex w-fit items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground",
+                            isItemUploading
+                              ? "cursor-not-allowed opacity-70"
+                              : "cursor-pointer hover:bg-primary/90",
+                          )}
+                        >
+                          {isItemUploading ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="size-3.5" />
+                          )}
+                          {isItemUploading
                             ? "Uploading..."
                             : matched
                               ? "Replace"
@@ -340,7 +375,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
                             type="file"
                             className="hidden"
                             accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                            disabled={uploadingItemName !== null}
+                            disabled={isItemUploading}
                             onChange={(e) => {
                               const f = e.target.files?.[0];
                               if (f) void uploadChecklistItem(item, f);
