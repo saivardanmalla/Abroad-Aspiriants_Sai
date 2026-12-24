@@ -5,6 +5,7 @@ import { validateBody } from "../middleware/validate.middleware.js";
 import { COLLECTIONS, getCollection, stripIds } from "../repositories/db.js";
 import {
   createEmployeeWithAccess,
+  deleteEmployee,
   listEmployees,
   setEmployeeActiveStatus,
   updateEmployeePermissions,
@@ -81,6 +82,24 @@ employeesRouter.patch(
         req.principal!,
         String(req.params.id),
         req.body.is_active,
+        reqMeta(req),
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+employeesRouter.delete(
+  "/:id",
+  authorizeRole("admin", "super_admin"),
+  authorizePermission("employees.update"),
+  async (req, res, next) => {
+    try {
+      const result = await deleteEmployee(
+        req.principal!,
+        String(req.params.id),
         reqMeta(req),
       );
       res.json(result);

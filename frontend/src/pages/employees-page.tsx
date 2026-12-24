@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { DataTable } from "@/components/data-table";
 import { StatCard } from "@/components/stat-card";
 import { FormField } from "@/components/form-field";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PersonAvatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,8 @@ export function EmployeesPage() {
   const [form, setForm] = useState(EMPTY);
   const [error, setError] = useState("");
   const [permsByEmployeeId, setPermsByEmployeeId] = useState<Record<string, string[]>>({});
+  const [pendingDelete, setPendingDelete] = useState<User | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -191,9 +194,69 @@ export function EmployeesPage() {
         header: "Last active",
         cell: ({ row }) => relativeTime(row.original.lastActive),
       },
+      ...(currentUser?.role === "admin"
+        ? [
+            {
+              id: "actions",
+              header: "",
+              enableSorting: false,
+              cell: ({ row }: { row: { original: User } }) => {
+                const isSelf =
+                  row.original.email.toLowerCase() === currentUser.email.toLowerCase() ||
+                  row.original.id === currentUser.id;
+                if (isSelf) return null;
+                return (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={`Delete ${row.original.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingDelete(row.original);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                    Delete
+                  </Button>
+                );
+              },
+            },
+          ]
+        : []),
     ],
-    [students, applications],
+    [students, applications, currentUser],
   );
+
+  async function confirmDeleteEmployee() {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/employees/${encodeURIComponent(pendingDelete.id)}`, {
+        method: "DELETE",
+      });
+      useAppStore.setState((prev) => ({
+        employees: prev.employees.filter(
+          (e) =>
+            e.id !== pendingDelete.id &&
+            e.email.toLowerCase() !== pendingDelete.email.toLowerCase(),
+        ),
+      }));
+      setPermsByEmployeeId((prev) => {
+        const next = { ...prev };
+        delete next[pendingDelete.id];
+        return next;
+      });
+      toast.success(`Deleted ${pendingDelete.name}`);
+      setPendingDelete(null);
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof ApiError ? err.detail : "Failed to delete employee from database.",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   function patch(partial: Partial<typeof form>) {
     setForm((current) => ({ ...current, ...partial }));
@@ -455,6 +518,15 @@ export function EmployeesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(v) => !v && !deleting && setPendingDelete(null)}
+        title={`Delete employee ${pendingDelete?.name ?? ""}?`}
+        description="This permanently removes the employee login account and revokes active sessions. Assigned students and historical payment records are preserved."
+        confirmLabel={deleting ? "Deleting…" : "Delete employee"}
+        onConfirm={() => void confirmDeleteEmployee()}
+      />
     </div>
   );
 }

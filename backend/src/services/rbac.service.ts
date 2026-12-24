@@ -395,3 +395,77 @@ export async function setEmployeeActiveStatus(
 
   return { employee_id: employeeId, is_active: active };
 }
+
+export async function deleteEmployee(
+  p: Principal,
+  employeeId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const [employeesCol, usersCol, rolesCol, userRolesCol, rolePermsCol, studentsCol] =
+    await Promise.all([
+      getCollection<{ id: string; user_id: string; email?: string; full_name?: string }>(
+        COLLECTIONS.employees,
+      ),
+      getCollection<{ id: string; is_super_admin?: boolean; email?: string }>(COLLECTIONS.users),
+      getCollection<{ id: string; organization_id: string; name: string }>(COLLECTIONS.roles),
+      getCollection<{ user_id: string; role_id: string }>(COLLECTIONS.userRoles),
+      getCollection<{ role_id: string }>(COLLECTIONS.rolePermissions),
+      getCollection(COLLECTIONS.students),
+    ]);
+
+  const emp = await employeesCol.findOne(
+    { id: employeeId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, user_id: 1, email: 1, full_name: 1 } },
+  );
+  if (!emp) throw new NotFoundError("Employee not found");
+  if (emp.user_id === p.userId) {
+    throw new BadRequestError("Cannot delete your own account");
+  }
+
+  const user = await usersCol.findOne(
+    { id: emp.user_id, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, is_super_admin: 1, email: 1 } },
+  );
+  if (user?.is_super_admin) {
+    throw new BadRequestError("Cannot delete a super administrator account");
+  }
+
+  // Revoke all active sessions so deleted employee loses access immediately
+  await revokeAllUserSessions(emp.user_id, "account_deleted");
+
+  // Preserve students & historical payment attribution; only unassign counselor pointer
+  await studentsCol.updateMany(
+    { organization_id: p.organizationId, assigned_counselor_id: emp.id },
+    { $set: { assigned_counselor_id: null, updated_at: new Date() } },
+  );
+
+  // Clean up per-employee custom role & user role mappings
+  const customRole = await rolesCol.findOne(
+    { organization_id: p.organizationId, name: `emp_perms:${emp.id}` },
+    { projection: { _id: 0, id: 1 } },
+  );
+  if (customRole) {
+    await rolePermsCol.deleteMany({ role_id: customRole.id });
+    await rolesCol.deleteOne({ id: customRole.id });
+  }
+  await userRolesCol.deleteMany({ user_id: emp.user_id });
+
+  await employeesCol.deleteOne({ id: emp.id, organization_id: p.organizationId });
+  await usersCol.deleteOne({ id: emp.user_id, organization_id: p.organizationId });
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "employee.deleted",
+    resourceType: "employee",
+    resourceId: employeeId,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    changedFields: { deleted_email: user?.email ?? emp.email ?? null },
+  });
+
+  return { employee_id: employeeId, deleted: true };
+}

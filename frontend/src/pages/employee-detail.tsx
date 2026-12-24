@@ -1,12 +1,15 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
+import { Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
 import { EmptyState } from "@/components/empty-state";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PersonAvatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -34,6 +37,8 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
   const updateEmployee = useAppStore((s) => s.updateEmployee);
   const currentUser = useAppStore((s) => s.currentUser);
   const navigate = useNavigate();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   if (!employee) {
     return (
@@ -47,12 +52,51 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
 
   const offers = students.filter((s) => s.status === "Offered" || s.status === "Got Visa").length;
   const visas = students.filter((s) => s.status === "Got Visa").length;
+  const canDelete =
+    currentUser?.role === "admin" &&
+    employee.role !== "admin" &&
+    employee.email.toLowerCase() !== currentUser.email.toLowerCase() &&
+    employee.id !== currentUser.id;
+
+  async function handleDelete() {
+    if (!employee || deleting) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/employees/${encodeURIComponent(employee.id)}`, { method: "DELETE" });
+      useAppStore.setState((prev) => ({
+        employees: prev.employees.filter(
+          (e) =>
+            e.id !== employee.id && e.email.toLowerCase() !== employee.email.toLowerCase(),
+        ),
+      }));
+      toast.success(`Deleted ${employee.name}`);
+      void navigate({ to: "/admin/employees" });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof ApiError ? err.detail : "Failed to delete employee from database.",
+      );
+    } finally {
+      setDeleting(false);
+      setDeleteOpen(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={employee.name}
         description={`${employee.title} · ${employee.department}`}
+        actions={
+          canDelete ? (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 className="size-4" /> Delete employee
+            </Button>
+          ) : undefined
+        }
       />
       <div className="flex items-center gap-3">
         <PersonAvatar name={employee.name} hue={employee.avatarHue} className="size-12" />
@@ -224,6 +268,14 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
           </Card>
         </TabsContent>
       </Tabs>
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(v) => !v && !deleting && setDeleteOpen(false)}
+        title={`Delete employee ${employee.name}?`}
+        description="This permanently removes the employee login account and revokes active sessions. Assigned students and historical payment records are preserved."
+        confirmLabel={deleting ? "Deleting…" : "Delete employee"}
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 }
