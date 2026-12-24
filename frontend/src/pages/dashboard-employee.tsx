@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { apiRequest } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -20,6 +21,58 @@ export function EmployeeDashboardPage() {
   const { students, workItems } = useScopedIds();
   const { base } = useWorkspace();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let cancelled = false;
+    void apiRequest<
+      Array<{
+        id: string;
+        application_id?: string;
+        first_name?: string;
+        last_name?: string;
+        email?: string;
+        phone?: string;
+        target_country?: string;
+        intake?: string;
+        status?: string;
+        assigned_employee_id?: string | null;
+        updated_at?: string;
+        created_at?: string;
+      }>
+    >("/students")
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        useAppStore.setState((prev) => {
+          const byId = new Map(prev.students.map((s) => [s.backendId || s.id, s]));
+          for (const row of rows) {
+            const existing = byId.get(row.id);
+            if (existing) continue;
+            const name = [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || row.email || "Student";
+            byId.set(row.id, {
+              id: row.application_id || row.id,
+              backendId: row.id,
+              name,
+              email: row.email || "",
+              phone: row.phone || "",
+              country: (row.target_country || "Germany") as (typeof prev.students)[number]["country"],
+              intake: row.intake || "",
+              status: (row.status || "New") as (typeof prev.students)[number]["status"],
+              employeeId: row.assigned_employee_id || "",
+              totalFee: 0,
+              discount: 0,
+              paidAmount: 0,
+              createdAt: row.created_at || new Date().toISOString(),
+              updatedAt: row.updated_at || new Date().toISOString(),
+            } as (typeof prev.students)[number]);
+          }
+          return { students: [...byId.values()] };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const stats = useMemo(() => {
     return {
