@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { apiRequest } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import { PageHeader } from "@/components/page-header";
@@ -24,6 +25,54 @@ export function PaymentsPage() {
   const { base } = useWorkspace();
   const navigate = useNavigate();
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void apiRequest<
+      Array<{
+        id: string;
+        student_id: string;
+        total_fee?: number;
+        discount?: number;
+        paid_amount?: number;
+        initial_payment?: number;
+        updated_at?: string;
+        created_at?: string;
+      }>
+    >("/payments")
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        const mapped: PaymentRecord[] = rows.map((row) => {
+          const totalFee = Number(row.total_fee ?? 0);
+          const discount = Number(row.discount ?? 0);
+          const paid = Number(row.paid_amount ?? row.initial_payment ?? 0);
+          const remaining = Math.max(0, totalFee - discount - paid);
+          const status =
+            paid <= 0 ? "Pending" : remaining <= 0 ? "Paid" : "Partially Paid";
+          return {
+            id: row.id,
+            studentId: row.student_id,
+            totalFee,
+            discount,
+            initialPayment: paid,
+            remaining,
+            status,
+            lastPaymentAt: row.updated_at || row.created_at || new Date().toISOString(),
+          };
+        });
+        useAppStore.setState((prev) => {
+          const byId = new Map(prev.payments.map((p) => [p.id, p]));
+          for (const item of mapped) {
+            byId.set(item.id, item);
+          }
+          return { payments: [...byId.values()] };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const figures = (p: PaymentRecord) => {
     const student = students[p.studentId];
