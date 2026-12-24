@@ -315,10 +315,21 @@ export function EmployeesPage() {
                     if (currentUser?.role !== "admin") return;
                     void (async () => {
                       try {
+                        const basePerms = [
+                          "dashboard.view",
+                          "students.read",
+                          "students.create",
+                          "students.update",
+                          "documents.read",
+                          "documents.upload",
+                          "leads.read",
+                          "applications.read",
+                          "universities.read",
+                        ];
                         await apiRequest(`/employees/${encodeURIComponent(employee.id)}/permissions`, {
                           method: "PUT",
                           body: JSON.stringify({
-                            permissions: allowed ? ["payments.read"] : [],
+                            permissions: allowed ? [...basePerms, "payments.read"] : basePerms,
                           }),
                         });
                         updateEmployee(employee.id, { canViewPayments: allowed });
