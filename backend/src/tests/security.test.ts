@@ -863,4 +863,122 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
       }),
     ).toBe(false);
   });
+
+  it("13. Payment dashboard recovers legacy extra_metadata, attributes employee payments, enforces org-wide read RBAC & revocation", async () => {
+    const admin = await loginAs("admin@abroad.test", "AdminPass123!");
+    const empA = await loginAs("emp.a@abroad.test", "EmpPass123!");
+    const empB = await loginAs("emp.b@abroad.test", "EmpPass123!");
+
+    // Seed a legacy student whose fee/paidAmount live ONLY in students.extra_metadata
+    const studentsCol = await getCollection(COLLECTIONS.students);
+    const legacyStudentId = crypto.randomUUID();
+    await studentsCol.insertOne({
+      id: legacyStudentId,
+      organization_id: ORG_ID,
+      assigned_counselor_id: EMP_A_ID,
+      student_code: "STU_LEGACY",
+      application_id: "APP_LEGACY_1",
+      first_name: "Legacy",
+      last_name: "Student",
+      email: "legacy@student.test",
+      phone: "+919999999999",
+      intake: "Sep 2027",
+      intake_status: "Current Intake Student",
+      visa_status: "Not Started",
+      extra_metadata: {
+        totalFee: 75000,
+        discount: 6000,
+        paidAmount: 15000,
+        paymentStatus: "Partially Paid",
+      },
+      version: 1,
+      is_archived: false,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+
+    // Employee A without payments.read is denied dashboard access -> 403
+    const deniedBefore = await request(app)
+      .get("/api/v1/payments/dashboard")
+      .set("Authorization", `Bearer ${empA.accessToken}`);
+    expect(deniedBefore.status).toBe(403);
+
+    // Admin sees recovered legacy record without fake employee attribution
+    const dashBefore = await request(app)
+      .get("/api/v1/payments/dashboard")
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(dashBefore.status).toBe(200);
+    const legacyRow = (dashBefore.body.payments as Array<Record<string, unknown>>).find(
+      (r) => r.student_id === legacyStudentId,
+    );
+    expect(legacyRow).toBeTruthy();
+    expect(legacyRow?.total_fee).toBe(75000);
+    expect(legacyRow?.discount).toBe(6000);
+    expect(legacyRow?.net_payable).toBe(69000);
+    expect(legacyRow?.paid_amount).toBe(15000);
+    expect(legacyRow?.remaining_balance).toBe(54000);
+    expect(legacyRow?.recorded_by_name).toBe("Unattributed / Legacy");
+    expect(dashBefore.body.reconciliation.legacy_students_count).toBeGreaterThanOrEqual(1);
+
+    // Employee A records a new ₹10,000 payment on the legacy student via POST /payments/record
+    const rec = await request(app)
+      .post("/api/v1/payments/record")
+      .set("Authorization", `Bearer ${empA.accessToken}`)
+      .set("Idempotency-Key", `rec-legacy-${Date.now()}`)
+      .send({
+        student_id: legacyStudentId,
+        total_fee: 75000,
+        discount: 6000,
+        amount_paid: 10000,
+        payment_method: "Bank Transfer",
+        payment_date: "2026-12-24",
+        reference_number: "UTR-LEG-1",
+      });
+    expect(rec.status).toBe(200);
+    expect(rec.body.paid_amount).toBe(25000);
+    expect(rec.body.remaining_balance).toBe(44000);
+    expect(rec.body.status).toBe("Partially Paid");
+    expect(rec.body.recorded_by_name).toBe("Employee A");
+
+    // Verify Employee A's collection is attributed strictly ₹10,000 (not the legacy ₹15,000)
+    const dashAfter = await request(app)
+      .get("/api/v1/payments/dashboard")
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(dashAfter.status).toBe(200);
+    const empASummary = (dashAfter.body.employee_summary as Array<Record<string, unknown>>).find(
+      (e) => e.employee_name === "Employee A",
+    );
+    expect(empASummary?.amount_collected).toBe(10000);
+    const legacyUpdated = (dashAfter.body.payments as Array<Record<string, unknown>>).find(
+      (r) => r.student_id === legacyStudentId,
+    );
+    expect(legacyUpdated?.paid_amount).toBe(25000);
+    expect(legacyUpdated?.source).toBe("payments");
+
+    // Grant payments.read to Employee B -> sees identical org-wide dashboard
+    const grantRes = await request(app)
+      .put(`/api/v1/employees/${EMP_B_ID}/permissions`)
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({ permissions: ["dashboard.view", "students.read", "payments.read"] });
+    expect(grantRes.status).toBe(200);
+
+    const empBDash = await request(app)
+      .get("/api/v1/payments/dashboard")
+      .set("Authorization", `Bearer ${empB.accessToken}`);
+    expect(empBDash.status).toBe(200);
+    expect(empBDash.body.summary.total_collected).toBe(dashAfter.body.summary.total_collected);
+    expect(empBDash.body.summary.total_outstanding).toBe(dashAfter.body.summary.total_outstanding);
+
+    // Revoke payments.read from Employee B -> immediately blocked with 403
+    const revokeRes = await request(app)
+      .put(`/api/v1/employees/${EMP_B_ID}/permissions`)
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({ permissions: ["dashboard.view", "students.read"] });
+    expect(revokeRes.status).toBe(200);
+
+    const empBDenied = await request(app)
+      .get("/api/v1/payments/dashboard")
+      .set("Authorization", `Bearer ${empB.accessToken}`);
+    expect(empBDenied.status).toBe(403);
+  });
 });

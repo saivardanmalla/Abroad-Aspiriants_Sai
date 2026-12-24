@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { RefreshCw } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { PageHeader } from "@/components/page-header";
 import { DataTable } from "@/components/data-table";
@@ -53,6 +53,7 @@ interface DashboardPaymentRow {
   recorded_by_name: string;
   last_payment_at: string;
   notes: string | null;
+  source?: "payments" | "legacy_metadata";
 }
 
 interface DashboardTransaction {
@@ -101,6 +102,17 @@ interface PaymentDashboardData {
   employee_summary: EmployeeCollectionRow[];
   monthly_collections: Array<{ month: string; collected: number }>;
   method_breakdown: Array<{ method: string; amount: number }>;
+  reconciliation?: {
+    legacy_students_count: number;
+    discrepancy_count: number;
+    discrepancies: Array<{
+      student_id: string;
+      student_name: string;
+      payments_paid: number;
+      metadata_paid: number;
+      difference: number;
+    }>;
+  };
 }
 
 const PIE_COLORS = ["#16a34a", "#d97706", "#dc2626"];
@@ -111,10 +123,21 @@ function badgeStatus(s: string): PaymentStatus {
   return "Pending";
 }
 
-function inDateRange(dateStr: string, range: string): boolean {
+function inDateRange(dateStr: string, range: string, fromStr = "", toStr = ""): boolean {
   if (range === "all") return true;
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return false;
+  if (range === "custom") {
+    if (fromStr) {
+      const from = new Date(`${fromStr}T00:00:00`);
+      if (d < from) return false;
+    }
+    if (toStr) {
+      const to = new Date(`${toStr}T23:59:59.999`);
+      if (d > to) return false;
+    }
+    return true;
+  }
   const now = new Date();
   const diffDays = (now.getTime() - d.getTime()) / 86400000;
   if (range === "7d") return diffDays <= 7;
@@ -138,6 +161,8 @@ export function PaymentsPage() {
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
 
   const [dateRange, setDateRange] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [methodFilter, setMethodFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -168,7 +193,7 @@ export function PaymentsPage() {
     const list = data?.transactions ?? [];
     const q = txnSearch.trim().toLowerCase();
     return list.filter((t) => {
-      if (!inDateRange(t.payment_date || t.created_at, dateRange)) return false;
+      if (!inDateRange(t.payment_date || t.created_at, dateRange, dateFrom, dateTo)) return false;
       if (employeeFilter !== "all" && t.recorded_by_name !== employeeFilter) return false;
       if (methodFilter !== "all" && t.payment_method !== methodFilter) return false;
       if (q) {
@@ -178,7 +203,7 @@ export function PaymentsPage() {
       }
       return true;
     });
-  }, [data?.transactions, dateRange, employeeFilter, methodFilter, txnSearch]);
+  }, [data?.transactions, dateRange, dateFrom, dateTo, employeeFilter, methodFilter, txnSearch]);
 
   const periodCollected = useMemo(
     () => filteredTransactions.reduce((sum, t) => sum + Number(t.amount || 0), 0),
@@ -365,6 +390,67 @@ export function PaymentsPage() {
   );
 
   const summary = data?.summary;
+  const isEndpointMissing = Boolean(error && /endpoint not found/i.test(error));
+
+  const feesVsCollectedData = useMemo(() => {
+    if (!summary) return [];
+    return [
+      { metric: "Total Fees", amount: summary.total_fees },
+      { metric: "Net Payable", amount: summary.net_payable },
+      { metric: "Collected", amount: summary.total_collected },
+      { metric: "Outstanding", amount: summary.total_outstanding },
+    ];
+  }, [summary]);
+
+  if (loading && !data) {
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          title="Payments"
+          description="Organization-wide fees, collections, employee contributions, and transaction history (live from MongoDB)."
+        />
+        <Card className="flex items-center justify-center gap-2 p-12 text-sm text-muted-foreground">
+          <RefreshCw className="size-4 animate-spin" />
+          Loading organization payment data…
+        </Card>
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          title="Payments"
+          description="Organization-wide fees, collections, employee contributions, and transaction history (live from MongoDB)."
+          actions={
+            <Button variant="outline" size="sm" onClick={() => void loadDashboard()} disabled={loading}>
+              <RefreshCw className={`mr-1.5 size-3.5 ${loading ? "animate-spin" : ""}`} />
+              Retry
+            </Button>
+          }
+        />
+        <Card className="border-destructive/40 bg-destructive/5 p-6">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 size-5 shrink-0 text-destructive" />
+            <div className="space-y-2">
+              <p className="font-semibold text-destructive">Unable to load payment dashboard</p>
+              <p className="text-sm text-muted-foreground">
+                {error}
+                {isEndpointMissing
+                  ? " — The deployed backend service does not yet expose GET /api/v1/payments/dashboard. Please redeploy the Render backend from the latest main branch and retry."
+                  : ""}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void loadDashboard()} disabled={loading}>
+                <RefreshCw className={`mr-1.5 size-3.5 ${loading ? "animate-spin" : ""}`} />
+                Retry
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -385,10 +471,34 @@ export function PaymentsPage() {
       />
 
       {error && (
-        <Card className="border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-          {error}
+        <Card className="flex flex-wrap items-center justify-between gap-2 border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+          <span>{error}</span>
+          <Button variant="outline" size="xs" onClick={() => void loadDashboard()} disabled={loading}>
+            Retry
+          </Button>
         </Card>
       )}
+
+      {data?.reconciliation &&
+        (data.reconciliation.legacy_students_count > 0 ||
+          data.reconciliation.discrepancy_count > 0) && (
+          <Card className="border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-900 dark:text-amber-200">
+            {data.reconciliation.legacy_students_count > 0 && (
+              <span>
+                Recovered {data.reconciliation.legacy_students_count} legacy student payment{" "}
+                {data.reconciliation.legacy_students_count === 1 ? "record" : "records"} from
+                student profile data (shown as &ldquo;Unattributed / Legacy&rdquo;).
+              </span>
+            )}
+            {data.reconciliation.discrepancy_count > 0 && (
+              <span className="ml-2 font-medium">
+                {data.reconciliation.discrepancy_count}{" "}
+                {data.reconciliation.discrepancy_count === 1 ? "discrepancy" : "discrepancies"}{" "}
+                detected between payment ledger and student profile fields.
+              </span>
+            )}
+          </Card>
+        )}
 
       <div className="grid gap-3 grid-cols-2 md:grid-cols-5">
         <StatCard label="Total students" value={String(summary?.total_students ?? 0)} />
@@ -421,8 +531,29 @@ export function PaymentsPage() {
             <SelectItem value="90d">Last 90 Days</SelectItem>
             <SelectItem value="month">This Month</SelectItem>
             <SelectItem value="year">This Year</SelectItem>
+            <SelectItem value="custom">Custom Range</SelectItem>
           </SelectContent>
         </Select>
+
+        {dateRange === "custom" && (
+          <div className="flex items-center gap-2">
+            <Input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="w-[150px]"
+              aria-label="From date"
+            />
+            <span className="text-xs text-muted-foreground">to</span>
+            <Input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="w-[150px]"
+              aria-label="To date"
+            />
+          </div>
+        )}
 
         <Select value={employeeFilter} onValueChange={setEmployeeFilter}>
           <SelectTrigger className="w-[200px]">
@@ -639,6 +770,23 @@ export function PaymentsPage() {
                     <YAxis fontSize={12} />
                     <Tooltip formatter={(v) => formatINR(Number(v ?? 0))} />
                     <Bar dataKey="amount" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle className="text-sm">Total Fees vs Net Payable vs Collected vs Outstanding</CardTitle>
+              </CardHeader>
+              <CardContent className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={feesVsCollectedData}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="metric" fontSize={12} />
+                    <YAxis fontSize={12} />
+                    <Tooltip formatter={(v) => formatINR(Number(v ?? 0))} />
+                    <Bar dataKey="amount" fill="#0f766e" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </CardContent>

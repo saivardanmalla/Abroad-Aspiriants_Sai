@@ -124,6 +124,9 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
       last_name?: string;
       assigned_counselor_id?: string | null;
       is_archived?: boolean;
+      extra_metadata?: Record<string, unknown> | null;
+      created_at?: Date | string;
+      updated_at?: Date | string;
     }>(COLLECTIONS.students),
     getCollection<{
       id: string;
@@ -165,6 +168,9 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
             first_name: 1,
             last_name: 1,
             assigned_counselor_id: 1,
+            extra_metadata: 1,
+            created_at: 1,
+            updated_at: 1,
           },
         },
       )
@@ -194,9 +200,6 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
   let totalNetCents = 0;
   let totalCollectedCents = 0;
   let totalOutstandingCents = 0;
-  let paidCount = 0;
-  let partialCount = 0;
-  let unpaidCount = 0;
 
   const studentFinancials = new Map<
     string,
@@ -225,40 +228,38 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
             ? "Paid"
             : "Partially Paid";
 
-    totalFeesCents += totalCents;
-    totalDiscountsCents += discountCents;
-    totalNetCents += netCents;
-    totalCollectedCents += paidCents;
-    totalOutstandingCents += remainingCents;
+    if (derivedStatus !== "Refunded") {
+      totalFeesCents += totalCents;
+      totalDiscountsCents += discountCents;
+      totalNetCents += netCents;
+      totalCollectedCents += paidCents;
+      totalOutstandingCents += remainingCents;
 
-    if (derivedStatus === "Paid") paidCount += 1;
-    else if (derivedStatus === "Partially Paid") partialCount += 1;
-    else unpaidCount += 1;
-
-    const prevStudent = studentFinancials.get(r.student_id);
-    if (prevStudent) {
-      const nextTotal = prevStudent.totalCents + totalCents;
-      const nextDisc = prevStudent.discountCents + discountCents;
-      const nextNet = prevStudent.netCents + netCents;
-      const nextPaid = prevStudent.paidCents + paidCents;
-      const nextRem = Math.max(0, nextNet - nextPaid);
-      studentFinancials.set(r.student_id, {
-        totalCents: nextTotal,
-        discountCents: nextDisc,
-        netCents: nextNet,
-        paidCents: nextPaid,
-        remainingCents: nextRem,
-        status: nextPaid <= 0 ? "Unpaid" : nextRem <= 0 ? "Paid" : "Partially Paid",
-      });
-    } else {
-      studentFinancials.set(r.student_id, {
-        totalCents,
-        discountCents,
-        netCents,
-        paidCents,
-        remainingCents,
-        status: derivedStatus,
-      });
+      const prevStudent = studentFinancials.get(r.student_id);
+      if (prevStudent) {
+        const nextTotal = prevStudent.totalCents + totalCents;
+        const nextDisc = prevStudent.discountCents + discountCents;
+        const nextNet = prevStudent.netCents + netCents;
+        const nextPaid = prevStudent.paidCents + paidCents;
+        const nextRem = Math.max(0, nextNet - nextPaid);
+        studentFinancials.set(r.student_id, {
+          totalCents: nextTotal,
+          discountCents: nextDisc,
+          netCents: nextNet,
+          paidCents: nextPaid,
+          remainingCents: nextRem,
+          status: nextPaid <= 0 ? "Unpaid" : nextRem <= 0 ? "Paid" : "Partially Paid",
+        });
+      } else {
+        studentFinancials.set(r.student_id, {
+          totalCents,
+          discountCents,
+          netCents,
+          paidCents,
+          remainingCents,
+          status: derivedStatus,
+        });
+      }
     }
 
     const st = studentById.get(r.student_id);
@@ -285,13 +286,18 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
       recorded_by_name: r.recorded_by_name ?? recUser?.full_name ?? "Unattributed / Legacy",
       last_payment_at: r.paid_at ?? r.updated_at ?? r.created_at,
       notes: r.notes ?? null,
+      source: "payments" as "payments" | "legacy_metadata",
     };
   });
 
   // Include only real collection events in transactions (not voided / zero-amount creation stubs)
   const transactions = auditRows
     .filter((a) => {
-      if (a.event_type === "installment_recorded" || a.event_type === "payment_recorded") {
+      if (
+        a.event_type === "installment_recorded" ||
+        a.event_type === "payment_recorded" ||
+        a.event_type === "legacy_opening_balance"
+      ) {
         return toCentsAllowZero(a.amount_delta) > 0;
       }
       return false;
@@ -303,12 +309,14 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
         : a.student_id;
       const actorUser = a.actor_id ? userById.get(a.actor_id) : undefined;
       const actorEmp = a.actor_id ? empByUserId.get(a.actor_id) : undefined;
-      const recordedByName =
-        a.actor_name ||
-        actorEmp?.full_name ||
-        actorUser?.full_name ||
-        actorUser?.email ||
-        "Unattributed / Legacy";
+      const isLegacyOpening = a.event_type === "legacy_opening_balance";
+      const recordedByName = isLegacyOpening
+        ? "Unattributed / Legacy"
+        : a.actor_name ||
+          actorEmp?.full_name ||
+          actorUser?.full_name ||
+          actorUser?.email ||
+          "Unattributed / Legacy";
       const amountCents = toCentsAllowZero(a.amount_delta);
       const dateStr =
         a.payment_date ||
@@ -319,10 +327,10 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
         student_id: a.student_id,
         student_name: studentName,
         student_application_id: st?.application_id ?? a.student_id,
-        employee_id: a.actor_id ?? "unattributed",
+        employee_id: isLegacyOpening ? "unattributed" : a.actor_id ?? "unattributed",
         recorded_by_name: recordedByName,
         amount: amountCents / 100,
-        payment_method: a.payment_method || "Bank Transfer",
+        payment_method: a.payment_method || (isLegacyOpening ? "Legacy Record" : "Bank Transfer"),
         reference_number: a.reference_number || null,
         payment_date: dateStr,
         status: "Completed",
@@ -330,6 +338,131 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
         created_at: a.created_at instanceof Date ? a.created_at.toISOString() : String(a.created_at),
       };
     });
+
+  // Read-only reconciliation: recover legacy student payment records stored in students.extra_metadata
+  // without inventing fake recording attribution or silently overwriting authoritative payment rows.
+  let legacyStudentsCount = 0;
+  const discrepancies: Array<{
+    student_id: string;
+    student_name: string;
+    payments_paid: number;
+    metadata_paid: number;
+    difference: number;
+  }> = [];
+
+  for (const st of studentRows) {
+    const meta = (st.extra_metadata ?? {}) as Record<string, unknown>;
+    const metaFee = Number(meta.totalFee ?? meta.total_fee ?? 0) || 0;
+    const metaDisc = Number(meta.discount ?? 0) || 0;
+    const metaPaid =
+      Number(meta.paidAmount ?? meta.paid_amount ?? meta.initialPayment ?? meta.initial_payment ?? 0) ||
+      0;
+
+    const totalCents = Math.max(0, Math.round(metaFee * 100));
+    const discountCents = Math.min(totalCents, Math.max(0, Math.round(metaDisc * 100)));
+    const netCents = Math.max(0, totalCents - discountCents);
+    const paidCents = Math.max(0, Math.round(metaPaid * 100));
+
+    const existingFin = studentFinancials.get(st.id);
+    if (existingFin) {
+      if (paidCents > 0 && Math.abs(existingFin.paidCents - paidCents) > 0) {
+        const studentName =
+          [st.first_name, st.last_name].filter(Boolean).join(" ").trim() ||
+          st.application_id ||
+          st.id;
+        discrepancies.push({
+          student_id: st.id,
+          student_name: studentName,
+          payments_paid: existingFin.paidCents / 100,
+          metadata_paid: paidCents / 100,
+          difference: (existingFin.paidCents - paidCents) / 100,
+        });
+      }
+      continue;
+    }
+
+    if (totalCents === 0 && paidCents === 0) continue;
+
+    legacyStudentsCount += 1;
+    const remainingCents = Math.max(0, netCents - paidCents);
+    const derivedStatus: "Paid" | "Partially Paid" | "Unpaid" =
+      paidCents <= 0
+        ? "Unpaid"
+        : remainingCents <= 0
+          ? "Paid"
+          : "Partially Paid";
+
+    totalFeesCents += totalCents;
+    totalDiscountsCents += discountCents;
+    totalNetCents += netCents;
+    totalCollectedCents += paidCents;
+    totalOutstandingCents += remainingCents;
+
+    studentFinancials.set(st.id, {
+      totalCents,
+      discountCents,
+      netCents,
+      paidCents,
+      remainingCents,
+      status: derivedStatus,
+    });
+
+    const studentName =
+      [st.first_name, st.last_name].filter(Boolean).join(" ").trim() ||
+      st.application_id ||
+      st.id;
+    const assignedEmp = st.assigned_counselor_id ? empById.get(st.assigned_counselor_id) : undefined;
+    const tsRaw = st.updated_at ?? st.created_at ?? new Date();
+    const tsIso = tsRaw instanceof Date ? tsRaw.toISOString() : String(tsRaw);
+
+    enrichedPayments.push({
+      id: `legacy-${st.id}`,
+      student_id: st.id,
+      student_name: studentName,
+      student_application_id: st.application_id ?? st.id,
+      assigned_counselor_id: st.assigned_counselor_id ?? null,
+      assigned_counselor_name: assignedEmp?.full_name ?? null,
+      category: "Consultancy Fee",
+      total_fee: totalCents / 100,
+      discount: discountCents / 100,
+      net_payable: netCents / 100,
+      paid_amount: paidCents / 100,
+      remaining_balance: remainingCents / 100,
+      status: derivedStatus,
+      recorded_by_name: "Unattributed / Legacy",
+      last_payment_at: tsIso,
+      notes: "Recovered from student profile financial fields",
+      source: "legacy_metadata",
+    });
+
+    if (paidCents > 0) {
+      transactions.push({
+        id: `legacy-txn-${st.id}`,
+        payment_id: `legacy-${st.id}`,
+        student_id: st.id,
+        student_name: studentName,
+        student_application_id: st.application_id ?? st.id,
+        employee_id: "unattributed",
+        recorded_by_name: "Unattributed / Legacy",
+        amount: paidCents / 100,
+        payment_method: "Legacy Record",
+        reference_number: null,
+        payment_date: tsIso,
+        status: "Completed",
+        notes: "Recovered opening balance from student profile",
+        created_at: tsIso,
+      });
+    }
+  }
+
+  let paidCount = 0;
+  let partialCount = 0;
+  let unpaidCount = 0;
+  for (const fin of studentFinancials.values()) {
+    if (fin.status === "Paid") paidCount += 1;
+    else if (fin.status === "Partially Paid") partialCount += 1;
+    else if (fin.status === "Unpaid" && fin.netCents > 0) unpaidCount += 1;
+  }
 
   // Employee-wise collection report (attributed strictly to the recording actor)
   const empMap = new Map<
@@ -445,6 +578,11 @@ export async function getOrganizationPaymentDashboard(p: Principal) {
     employee_summary: employeeSummary,
     monthly_collections: monthlyCollections,
     method_breakdown: methodBreakdown,
+    reconciliation: {
+      legacy_students_count: legacyStudentsCount,
+      discrepancy_count: discrepancies.length,
+      discrepancies,
+    },
   };
 }
 
@@ -481,6 +619,7 @@ export async function recordStudentPaymentForPortal(
       application_id?: string;
       assigned_counselor_id?: string | null;
       is_archived?: boolean;
+      extra_metadata?: Record<string, unknown> | null;
     }>(COLLECTIONS.students),
     getCollection<PaymentDoc>(COLLECTIONS.payments),
     getCollection(COLLECTIONS.paymentAuditHistory),
@@ -510,7 +649,7 @@ export async function recordStudentPaymentForPortal(
       is_archived: { $ne: true },
       $or: [{ id: input.student_id }, { application_id: input.student_id }],
     },
-    { projection: { _id: 0, id: 1, application_id: 1, assigned_counselor_id: 1 } },
+    { projection: { _id: 0, id: 1, application_id: 1, assigned_counselor_id: 1, extra_metadata: 1 } },
   );
   if (!student) throw new NotFoundError("Student not found in database");
 
@@ -535,16 +674,35 @@ export async function recordStudentPaymentForPortal(
   );
 
   if (!pay) {
+    const metaObj = (student.extra_metadata ?? {}) as Record<string, unknown>;
+    const legacyFee = Number(metaObj.totalFee ?? metaObj.total_fee ?? 0) || 0;
+    const legacyDisc = Number(metaObj.discount ?? 0) || 0;
+    const legacyPaid =
+      Number(
+        metaObj.paidAmount ??
+          metaObj.paid_amount ??
+          metaObj.initialPayment ??
+          metaObj.initial_payment ??
+          0,
+      ) || 0;
+    const openingPaidCents = Math.max(0, Math.round(legacyPaid * 100));
+
     const totalFeeCents =
       input.total_fee !== undefined && input.total_fee > 0
         ? Math.round(input.total_fee * 100)
-        : deltaCents;
-    const discountCents = Math.min(totalFeeCents, toCentsAllowZero(input.discount));
+        : legacyFee > 0
+          ? Math.round(legacyFee * 100)
+          : openingPaidCents + deltaCents;
+    const discountCents = Math.min(
+      totalFeeCents,
+      input.discount !== undefined ? toCentsAllowZero(input.discount) : Math.max(0, Math.round(legacyDisc * 100)),
+    );
     const netCents = Math.max(0, totalFeeCents - discountCents);
-    if (deltaCents > netCents) {
+    const nextPaidCents = openingPaidCents + deltaCents;
+    if (nextPaidCents > netCents) {
       throw new BadRequestError("Payment exceeds net payable balance");
     }
-    const nextStatus = deltaCents >= netCents ? "Paid" : "Partially Paid";
+    const nextStatus = nextPaidCents >= netCents ? "Paid" : "Partially Paid";
     const payId = crypto.randomUUID();
     const orderId = `order_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
     const newPay: PaymentDoc = {
@@ -554,7 +712,7 @@ export async function recordStudentPaymentForPortal(
       category: "Consultancy Fee",
       amount: formatCents(totalFeeCents),
       discount: formatCents(discountCents),
-      paid_amount: formatCents(deltaCents),
+      paid_amount: formatCents(nextPaidCents),
       currency: "INR",
       status: nextStatus,
       razorpay_order_id: orderId,
@@ -568,6 +726,28 @@ export async function recordStudentPaymentForPortal(
     };
     await paymentsCol.insertOne(newPay);
 
+    if (openingPaidCents > 0) {
+      await auditCol.insertOne({
+        id: `legacy-txn-${student.id}`,
+        organization_id: p.organizationId,
+        payment_id: payId,
+        student_id: student.id,
+        actor_id: null,
+        actor_name: "Unattributed / Legacy",
+        event_type: "legacy_opening_balance",
+        amount_delta: formatCents(openingPaidCents),
+        previous_paid_amount: "0.00",
+        new_paid_amount: formatCents(openingPaidCents),
+        previous_status: "Unpaid",
+        new_status: openingPaidCents >= netCents ? "Paid" : "Partially Paid",
+        payment_method: "Legacy Record",
+        payment_date: paymentDate,
+        reference_number: null,
+        notes: "Preserved opening balance from student profile",
+        created_at: now,
+      });
+    }
+
     const txnId = crypto.randomUUID();
     await auditCol.insertOne({
       id: txnId,
@@ -578,9 +758,9 @@ export async function recordStudentPaymentForPortal(
       actor_name: p.fullName,
       event_type: "installment_recorded",
       amount_delta: formatCents(deltaCents),
-      previous_paid_amount: "0.00",
-      new_paid_amount: formatCents(deltaCents),
-      previous_status: "Unpaid",
+      previous_paid_amount: formatCents(openingPaidCents),
+      new_paid_amount: formatCents(nextPaidCents),
+      previous_status: openingPaidCents > 0 ? "Partially Paid" : "Unpaid",
       new_status: nextStatus,
       payment_method: input.payment_method,
       payment_date: paymentDate,
@@ -589,6 +769,19 @@ export async function recordStudentPaymentForPortal(
       created_at: now,
     });
 
+    await studentsCol.updateOne(
+      { id: student.id, organization_id: p.organizationId },
+      {
+        $set: {
+          "extra_metadata.totalFee": totalFeeCents / 100,
+          "extra_metadata.discount": discountCents / 100,
+          "extra_metadata.paidAmount": nextPaidCents / 100,
+          "extra_metadata.paymentStatus": nextStatus,
+          updated_at: now,
+        },
+      },
+    );
+
     const body: Record<string, unknown> = {
       payment_id: payId,
       transaction_id: txnId,
@@ -596,8 +789,8 @@ export async function recordStudentPaymentForPortal(
       total_fee: totalFeeCents / 100,
       discount: discountCents / 100,
       net_payable: netCents / 100,
-      paid_amount: deltaCents / 100,
-      remaining_balance: Math.max(0, netCents - deltaCents) / 100,
+      paid_amount: nextPaidCents / 100,
+      remaining_balance: Math.max(0, netCents - nextPaidCents) / 100,
       status: nextStatus,
       recorded_by_name: p.fullName,
     };
@@ -694,6 +887,19 @@ export async function recordStudentPaymentForPortal(
     notes: input.notes ?? null,
     created_at: now,
   });
+
+  await studentsCol.updateOne(
+    { id: student.id, organization_id: p.organizationId },
+    {
+      $set: {
+        "extra_metadata.totalFee": totalFeeCents / 100,
+        "extra_metadata.discount": discountCents / 100,
+        "extra_metadata.paidAmount": nextPaidCents / 100,
+        "extra_metadata.paymentStatus": nextStatus,
+        updated_at: now,
+      },
+    },
+  );
 
   const body: Record<string, unknown> = {
     payment_id: pay.id,
