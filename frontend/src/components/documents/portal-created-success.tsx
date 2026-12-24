@@ -63,7 +63,7 @@ export function PortalCreatedSuccess({
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">Access</dt>
-          <dd className="font-medium">Link only · no email</dd>
+          <dd className="font-medium">Link only</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">Expires</dt>
