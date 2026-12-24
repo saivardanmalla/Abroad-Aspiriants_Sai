@@ -324,24 +324,18 @@ export function PortalShareDrawer({
                 url={portalUrl(portal.token)}
                 onCancel={() => setPhase("created")}
                 onSend={async ({ to, subject, message }) => {
-                  await apiRequest("/documents/portal-tokens/send-email", {
-                    method: "POST",
-                    body: JSON.stringify({
-                      to,
-                      subject,
-                      message,
-                      portal_url: portalUrl(portal.token),
-                      student_id: student.backendId || student.id,
-                    }),
-                  });
+                  const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`;
+                  if (typeof window !== "undefined") {
+                    window.location.href = mailtoUrl;
+                  }
                   appendAudit({
                     action: "PORTAL_SHARED",
                     module: "Documents",
                     recordId: student.id,
-                    details: `Sent portal email to ${to}`,
+                    details: `Opened email draft for ${to}`,
                     severity: "SUCCESS",
                   });
-                  toast.success(`Portal email sent to ${to}`);
+                  toast.success(`Opened email draft for ${to}`);
                   setPhase("created");
                 }}
               />
