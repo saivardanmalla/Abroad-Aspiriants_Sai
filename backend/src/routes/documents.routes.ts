@@ -14,7 +14,9 @@ import {
   downloadDocumentBySignedToken,
   getPortalContext,
   issueSignedDownloadUrl,
+  listDocumentVersions,
   listScopedDocuments,
+  readAuthenticatedDocumentFile,
   readPortalDocumentFile,
   revokePortalUploadToken,
   uploadDocumentViaPortal,
@@ -79,6 +81,7 @@ documentPortalRouter.get(
       const file = await readPortalDocumentFile(req.portalToken!, String(docId));
       const isDownload = String(req.query.download || "") === "1";
       res.setHeader("Content-Type", file.mimeType);
+      res.setHeader("Content-Length", String(file.bytes.length));
       res.setHeader(
         "Content-Disposition",
         `${isDownload ? "attachment" : "inline"}; filename="${file.fileName.replace(/"/g, "")}"`,
@@ -191,6 +194,7 @@ documentsRouter.get("/download", async (req, res, next) => {
     if (!rawToken) throw new BadRequestError("Missing download token");
     const file = await downloadDocumentBySignedToken(rawToken);
     res.setHeader("Content-Type", file.mimeType);
+    res.setHeader("Content-Length", String(file.bytes.length));
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="${file.fileName.replace(/"/g, "")}"`,
@@ -201,6 +205,45 @@ documentsRouter.get("/download", async (req, res, next) => {
     next(err);
   }
 });
+
+documentsRouter.get(
+  "/:documentId/file",
+  authenticate(),
+  authorizePermission("documents.read"),
+  authorizeDocumentAccess("documentId"),
+  async (req, res, next) => {
+    try {
+      const file = await readAuthenticatedDocumentFile(req.principal!, String(req.params.documentId));
+      const isDownload = String(req.query.download || "") === "1";
+      res.setHeader("Content-Type", file.mimeType);
+      res.setHeader("Content-Length", String(file.bytes.length));
+      res.setHeader(
+        "Content-Disposition",
+        `${isDownload ? "attachment" : "inline"}; filename="${file.fileName.replace(/"/g, "")}"`,
+      );
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "private, no-store");
+      res.send(file.bytes);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+documentsRouter.get(
+  "/:documentId/versions",
+  authenticate(),
+  authorizePermission("documents.read"),
+  authorizeDocumentAccess("documentId"),
+  async (req, res, next) => {
+    try {
+      const versions = await listDocumentVersions(req.principal!, String(req.params.documentId));
+      res.json(versions);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 documentsRouter.get(
   "/:documentId/download-url",

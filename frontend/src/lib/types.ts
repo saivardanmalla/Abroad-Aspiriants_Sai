@@ -881,6 +881,11 @@ export interface PortalPermissions {
 
 export interface StudentDocument {
   id: string;
+  backendId?: string;
+  hasFile?: boolean;
+  studentName?: string;
+  studentApplicationId?: string;
+  studentCountry?: string;
   studentId: string;
   name: string;
   type: string;

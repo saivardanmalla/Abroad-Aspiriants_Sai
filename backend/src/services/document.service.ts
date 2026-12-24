@@ -478,17 +478,58 @@ export async function readPortalDocumentFile(pt: PortalTokenContext, documentId:
 }
 
 export async function listScopedDocuments(p: Principal, studentId?: string) {
-  const [docsCol, studentsCol] = await Promise.all([
-    getCollection(COLLECTIONS.documents),
-    getCollection<{ id: string }>(COLLECTIONS.students),
+  const [docsCol, studentsCol, versionsCol] = await Promise.all([
+    getCollection<{
+      id: string;
+      organization_id: string;
+      student_id: string;
+      category: string;
+      document_type: string;
+      title: string;
+      status: string;
+      current_version: number;
+      quarantine_status?: string;
+      uploaded_by_id?: string | null;
+      created_at?: Date | string;
+      updated_at?: Date | string;
+    }>(COLLECTIONS.documents),
+    getCollection<{
+      id: string;
+      application_id?: string;
+      first_name?: string;
+      last_name?: string;
+      assigned_counselor_id?: string | null;
+      extra_metadata?: Record<string, unknown> | null;
+    }>(COLLECTIONS.students),
+    getCollection<{
+      document_id: string;
+      version_number: number;
+      file_name?: string;
+      mime_type?: string;
+      size_bytes?: number;
+      object_key?: string;
+      created_at?: Date | string;
+    }>(COLLECTIONS.documentVersions),
   ]);
+
+  let resolvedStudentId = studentId;
+  if (studentId) {
+    const matchedStudent = await studentsCol.findOne(
+      {
+        organization_id: p.organizationId,
+        $or: [{ id: studentId }, { application_id: studentId }],
+      },
+      { projection: { _id: 0, id: 1 } },
+    );
+    if (matchedStudent) resolvedStudentId = matchedStudent.id;
+  }
 
   const filter: Record<string, unknown> = {
     organization_id: p.organizationId,
     is_archived: false,
   };
-  if (studentId) {
-    filter.student_id = studentId;
+  if (resolvedStudentId) {
+    filter.student_id = resolvedStudentId;
   }
   if (p.isCounselorOnly) {
     const empId = p.employeeId ?? "00000000-0000-0000-0000-000000000000";
@@ -500,13 +541,161 @@ export async function listScopedDocuments(p: Principal, studentId?: string) {
       .toArray();
     const studentIds = assignedStudents.map((s) => s.id);
     if (studentIds.length === 0) return [];
-    if (studentId && !studentIds.includes(studentId)) return [];
-    if (!studentId) filter.student_id = { $in: studentIds };
+    if (resolvedStudentId && !studentIds.includes(resolvedStudentId)) return [];
+    if (!resolvedStudentId) filter.student_id = { $in: studentIds };
   }
 
   const rows = await docsCol
     .find(filter, { projection: { _id: 0 } })
-    .sort({ created_at: -1 })
+    .sort({ updated_at: -1, created_at: -1 })
+    .toArray();
+
+  if (rows.length === 0) return [];
+
+  const docIds = rows.map((r) => r.id);
+  const studentIds = [...new Set(rows.map((r) => r.student_id))];
+
+  const [verRows, stuRows] = await Promise.all([
+    versionsCol
+      .find(
+        { organization_id: p.organizationId, document_id: { $in: docIds } },
+        {
+          projection: {
+            _id: 0,
+            document_id: 1,
+            version_number: 1,
+            file_name: 1,
+            mime_type: 1,
+            size_bytes: 1,
+            object_key: 1,
+            created_at: 1,
+          },
+        },
+      )
+      .toArray(),
+    studentsCol
+      .find(
+        { organization_id: p.organizationId, id: { $in: studentIds } },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            application_id: 1,
+            first_name: 1,
+            last_name: 1,
+            extra_metadata: 1,
+          },
+        },
+      )
+      .toArray(),
+  ]);
+
+  const stuById = new Map(stuRows.map((s) => [s.id, s]));
+  const verByDoc = new Map<string, typeof verRows[number]>();
+  for (const v of verRows) {
+    const prev = verByDoc.get(v.document_id);
+    if (!prev || v.version_number > prev.version_number) {
+      verByDoc.set(v.document_id, v);
+    }
+  }
+
+  return rows.map((r) => {
+    const ver = verByDoc.get(r.id);
+    const st = stuById.get(r.student_id);
+    const meta = (st?.extra_metadata ?? {}) as Record<string, unknown>;
+    const studentName = st
+      ? [st.first_name, st.last_name === "-" ? "" : st.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || st.application_id || st.id
+      : r.student_id;
+
+    return {
+      ...stripId(r as Record<string, unknown>),
+      file_name: ver?.file_name ?? null,
+      mime_type: ver?.mime_type ?? null,
+      size_bytes: ver?.size_bytes ?? null,
+      has_file: Boolean(ver?.object_key),
+      uploaded_by: r.uploaded_by_id ? "Staff" : "Student",
+      student_name: studentName,
+      student_application_id: st?.application_id ?? r.student_id,
+      student_country: typeof meta.country === "string" ? meta.country : null,
+    };
+  });
+}
+
+export async function readAuthenticatedDocumentFile(p: Principal, documentId: string) {
+  const [docsCol, versionsCol] = await Promise.all([
+    getCollection<{ id: string; current_version: number; quarantine_status: string }>(
+      COLLECTIONS.documents,
+    ),
+    getCollection<{ object_key: string; file_name: string; mime_type: string; version_number: number }>(
+      COLLECTIONS.documentVersions,
+    ),
+  ]);
+
+  const doc = await docsCol.findOne(
+    { id: documentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1, current_version: 1, quarantine_status: 1 } },
+  );
+  if (!doc) throw new NotFoundError("Document file not found");
+  if (doc.quarantine_status && doc.quarantine_status !== "Clean") {
+    throw new ForbiddenError("Document is quarantined");
+  }
+
+  const version = await versionsCol.findOne(
+    { document_id: doc.id, organization_id: p.organizationId, version_number: doc.current_version },
+    { projection: { _id: 0, object_key: 1, file_name: 1, mime_type: 1 } },
+  );
+  if (!version) throw new NotFoundError("Document file not found");
+
+  const bytes = await readVaultObject(version.object_key);
+  return {
+    bytes,
+    fileName: version.file_name,
+    mimeType: version.mime_type,
+  };
+}
+
+export async function listDocumentVersions(p: Principal, documentId: string) {
+  const [docsCol, versionsCol] = await Promise.all([
+    getCollection<{ id: string }>(COLLECTIONS.documents),
+    getCollection<{
+      id: string;
+      document_id: string;
+      version_number: number;
+      file_name: string;
+      mime_type: string;
+      size_bytes: number;
+      uploaded_by_id?: string | null;
+      created_at: Date | string;
+    }>(COLLECTIONS.documentVersions),
+  ]);
+
+  const doc = await docsCol.findOne(
+    { id: documentId, organization_id: p.organizationId, is_archived: false },
+    { projection: { _id: 0, id: 1 } },
+  );
+  if (!doc) throw new NotFoundError("Document not found");
+
+  const rows = await versionsCol
+    .find(
+      { document_id: doc.id, organization_id: p.organizationId },
+      {
+        projection: {
+          _id: 0,
+          id: 1,
+          document_id: 1,
+          version_number: 1,
+          file_name: 1,
+          mime_type: 1,
+          size_bytes: 1,
+          uploaded_by_id: 1,
+          created_at: 1,
+        },
+      },
+    )
+    .sort({ version_number: -1 })
     .toArray();
   return stripIds(rows);
 }

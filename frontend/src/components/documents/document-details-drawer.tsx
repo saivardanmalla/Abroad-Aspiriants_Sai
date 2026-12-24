@@ -20,6 +20,7 @@ import { DocumentPreview } from "@/components/documents/document-preview";
 import { DocumentVersionHistory } from "@/components/documents/document-version-history";
 import { DocumentRejectModal } from "@/components/documents/document-reject-modal";
 import { formatDateTime, formatShortDate } from "@/lib/format";
+import { downloadBackendDocument, verifyBackendDocument } from "@/lib/document-api";
 import { getFileData } from "@/lib/file-cache";
 import { useAppStore } from "@/lib/store";
 import { useWorkspace } from "@/lib/workspace";
@@ -32,12 +33,14 @@ export function DocumentDetailsDrawer({
   document: doc,
   student,
   onReplace,
+  onStatusChanged,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   document: StudentDocument | null;
   student: Student;
   onReplace: (doc: StudentDocument) => void;
+  onStatusChanged?: () => void;
 }) {
   const verify = useAppStore((s) => s.verifyDocument);
   const requestReplacement = useAppStore((s) => s.requestReplacement);
@@ -61,15 +64,40 @@ export function DocumentDetailsDrawer({
   function download() {
     const data = getFileData(doc!.id);
     recordDownload(doc!.id);
-    if (!data) {
-      toast.message("No file is stored in this session to download.");
+    if (data) {
+      const a = document.createElement("a");
+      a.href = data;
+      a.download = doc!.fileName || `${doc!.type}.pdf`;
+      a.click();
+      toast.success("Download started");
       return;
     }
-    const a = document.createElement("a");
-    a.href = data;
-    a.download = doc!.fileName || `${doc!.type}.pdf`;
-    a.click();
-    toast.success("Download started");
+    if (doc!.backendId) {
+      void downloadBackendDocument(doc!.backendId, doc!.fileName || `${doc!.type}.pdf`).then(
+        (ok) => {
+          if (ok) toast.success("Download started");
+        },
+      );
+      return;
+    }
+    toast.message("No file is stored in this session to download.");
+  }
+
+  async function handleVerify() {
+    if (!doc) return;
+    if (doc.backendId) {
+      try {
+        await verifyBackendDocument(doc.backendId, "Verified");
+        toast.success("Document verified");
+        onStatusChanged?.();
+        onOpenChange(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to verify document");
+      }
+      return;
+    }
+    verify(doc.id);
+    toast.success("Document verified");
   }
 
   return (
@@ -100,13 +128,7 @@ export function DocumentDetailsDrawer({
               <RefreshCw className="size-4" /> Replace
             </Button>
             {canVerify && doc.status !== "verified" && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  verify(doc.id);
-                  toast.success("Document verified");
-                }}
-              >
+              <Button size="sm" onClick={() => void handleVerify()}>
                 <ShieldCheck className="size-4" /> Verify
               </Button>
             )}
@@ -191,12 +213,7 @@ export function DocumentDetailsDrawer({
             )}
             {canVerify && doc.status !== "verified" && (
               <div className="flex flex-wrap gap-2">
-                <Button
-                  onClick={() => {
-                    verify(doc.id);
-                    toast.success("Document verified");
-                  }}
-                >
+                <Button onClick={() => void handleVerify()}>
                   Mark as verified
                 </Button>
                 <Button variant="outline" onClick={() => setRejectOpen(true)}>

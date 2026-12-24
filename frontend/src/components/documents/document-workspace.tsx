@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Archive, FilePlus2, Link2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Archive, FilePlus2, Link2, RefreshCw, Upload } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -14,6 +14,11 @@ import { PortalLink } from "@/components/documents/portal-link";
 import { DocumentArchiveDialog } from "@/components/documents/document-archive-dialog";
 import { DocumentReceiptStatusCard } from "@/components/documents/document-receipt-card";
 import { documentStats, portalEffectiveStatus, DOCUMENT_TYPE_CATALOG } from "@/lib/documents";
+import {
+  fetchBackendDocuments,
+  mapBackendDocToStudentDocument,
+  type BackendDocumentRow,
+} from "@/lib/document-api";
 import { useAppStore } from "@/lib/store";
 import type { Student, StudentDocument } from "@/lib/types";
 
@@ -31,10 +36,76 @@ export function DocumentWorkspace({
   const allDocuments = useAppStore((s) => s.documents);
   const portals = useAppStore((s) => s.portals);
   const seed = useAppStore((s) => s.seedStudentDocuments);
-  const documents = useMemo(
+  const [remoteRows, setRemoteRows] = useState<BackendDocumentRow[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const loadRemoteDocs = useCallback(async () => {
+    const targetId = student.backendId || student.id;
+    if (!targetId) return;
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const rows = await fetchBackendDocuments(targetId);
+      setRemoteRows(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : "Failed to load uploaded documents.");
+    } finally {
+      setSyncing(false);
+    }
+  }, [student.backendId, student.id]);
+
+  useEffect(() => {
+    void loadRemoteDocs();
+  }, [loadRemoteDocs]);
+
+  const localDocuments = useMemo(
     () => allDocuments.filter((d) => d.studentId === student.id),
     [allDocuments, student.id],
   );
+
+  // Merge live MongoDB GridFS documents onto the student's checklist so every
+  // student-uploaded document appears immediately in Admin & Employee portals.
+  const documents = useMemo<StudentDocument[]>(() => {
+    const remoteMapped = remoteRows.map((r) => mapBackendDocToStudentDocument(r, student.id));
+    if (remoteMapped.length === 0) return localDocuments;
+
+    const remoteByTitle = new Map<string, StudentDocument>();
+    for (const r of remoteMapped) {
+      const key = r.type.trim().toLowerCase();
+      const prev = remoteByTitle.get(key);
+      if (!prev || new Date(r.updatedAt).getTime() >= new Date(prev.updatedAt).getTime()) {
+        remoteByTitle.set(key, r);
+      }
+    }
+
+    const usedKeys = new Set<string>();
+    const merged = localDocuments.map((localDoc) => {
+      const key = localDoc.type.trim().toLowerCase();
+      const remote = remoteByTitle.get(key);
+      if (!remote) return localDoc;
+      usedKeys.add(key);
+      return {
+        ...localDoc,
+        backendId: remote.backendId,
+        hasFile: remote.hasFile,
+        fileName: remote.fileName || localDoc.fileName,
+        fileType: remote.fileType || localDoc.fileType,
+        fileSize: remote.fileSize || localDoc.fileSize,
+        status: remote.status,
+        uploadedBy: remote.uploadedBy || localDoc.uploadedBy,
+        uploadedByRole: remote.uploadedByRole || localDoc.uploadedByRole,
+        uploadedAt: remote.uploadedAt || localDoc.uploadedAt,
+        updatedAt: remote.updatedAt || localDoc.updatedAt,
+        version: Math.max(localDoc.version, remote.version),
+      };
+    });
+
+    for (const [key, remote] of remoteByTitle.entries()) {
+      if (!usedKeys.has(key)) merged.push(remote);
+    }
+    return merged;
+  }, [localDocuments, remoteRows, student.id]);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [presetType, setPresetType] = useState<string>();
   const [replaceOf, setReplaceOf] = useState<StudentDocument>();
@@ -139,6 +210,14 @@ export function DocumentWorkspace({
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={syncing}
+              onClick={() => void loadRemoteDocs()}
+            >
+              <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} /> Refresh
+            </Button>
             <Button variant="outline" size="sm" onClick={() => setRequestOpen(true)}>
               <FilePlus2 className="size-4" /> Request document
             </Button>
@@ -156,6 +235,9 @@ export function DocumentWorkspace({
           description="Upload, manage and collect documents for this student."
           actions={
             <>
+              <Button variant="outline" disabled={syncing} onClick={() => void loadRemoteDocs()}>
+                <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} /> Refresh
+              </Button>
               <Button variant="outline" onClick={() => setRequestOpen(true)}>
                 <FilePlus2 className="size-4" /> Request document
               </Button>
@@ -168,6 +250,15 @@ export function DocumentWorkspace({
             </>
           }
         />
+      )}
+
+      {syncError && (
+        <Card className="flex items-center justify-between gap-2 border-destructive/40 bg-destructive/5 px-4 py-2.5 text-xs text-destructive">
+          <span>Could not sync MongoDB documents: {syncError}</span>
+          <Button size="xs" variant="outline" onClick={() => void loadRemoteDocs()}>
+            Retry
+          </Button>
+        </Card>
       )}
 
       <DocumentReceiptStatusCard student={student} documents={documents} />
@@ -267,6 +358,7 @@ export function DocumentWorkspace({
         onOpenChange={(v) => !v && setActive(null)}
         document={active}
         student={student}
+        onStatusChanged={() => void loadRemoteDocs()}
         onReplace={(doc) => {
           setActive(null);
           setReplaceOf(doc);

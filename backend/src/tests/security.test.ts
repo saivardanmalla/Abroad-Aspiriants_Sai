@@ -981,4 +981,103 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
       .set("Authorization", `Bearer ${empB.accessToken}`);
     expect(empBDenied.status).toBe(403);
   });
+
+  it("14. End-to-end document sync: portal upload -> student preview/download -> admin/employee list, file stream, versions & IDOR protection", async () => {
+    const admin = await loginAs("admin@abroad.test", "AdminPass123!");
+    const empA = await loginAs("emp.a@abroad.test", "EmpPass123!");
+    const empB = await loginAs("emp.b@abroad.test", "EmpPass123!");
+
+    // Issue portal token for Student A (assigned to Employee A)
+    const tokRes = await request(app)
+      .post("/api/v1/documents/portal-tokens")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        student_id: STUDENT_A_ID,
+        expires_in_hours: 24,
+        allowed_categories: ["Academic"],
+        scopes: ["documents:read", "documents:upload"],
+        max_uploads: 10,
+      });
+    expect(tokRes.status).toBe(201);
+    const portalToken = tokRes.body.portal_token as string;
+
+    const pdfBytesV1 = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+    const up1 = await request(app)
+      .post(
+        `/api/v1/documents/portal/${portalToken}/upload?file_name=10th_v1.pdf&category=Academic&document_type=10th%20Original%20Certificate&title=10th%20Original%20Certificate`,
+      )
+      .set("Content-Type", "application/pdf")
+      .send(pdfBytesV1);
+    expect(up1.status).toBe(201);
+    const docId = up1.body.document_id as string;
+    expect(docId).toBeTruthy();
+
+    // Student can preview & download exact uploaded bytes
+    const stuView = await request(app).get(
+      `/api/v1/documents/portal/${portalToken}/files/${docId}`,
+    );
+    expect(stuView.status).toBe(200);
+    expect(stuView.headers["content-type"]).toContain("application/pdf");
+    expect(stuView.headers["content-disposition"]).toContain("inline");
+    expect(Number(stuView.headers["content-length"])).toBe(pdfBytesV1.length);
+
+    const stuDl = await request(app).get(
+      `/api/v1/documents/portal/${portalToken}/files/${docId}?download=1`,
+    );
+    expect(stuDl.status).toBe(200);
+    expect(stuDl.headers["content-disposition"]).toContain("attachment");
+    expect(stuDl.headers["content-disposition"]).toContain("10th_v1.pdf");
+
+    // Admin sees enriched document in global list
+    const adminList = await request(app)
+      .get("/api/v1/documents")
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(adminList.status).toBe(200);
+    const foundAdmin = (adminList.body as Array<Record<string, unknown>>).find(
+      (d) => d.id === docId,
+    );
+    expect(foundAdmin?.file_name).toBe("10th_v1.pdf");
+    expect(foundAdmin?.mime_type).toBe("application/pdf");
+    expect(foundAdmin?.has_file).toBe(true);
+    expect(foundAdmin?.student_id).toBe(STUDENT_A_ID);
+
+    // Assigned Employee A sees & downloads the file
+    const empAList = await request(app)
+      .get(`/api/v1/documents?student_id=${STUDENT_A_ID}`)
+      .set("Authorization", `Bearer ${empA.accessToken}`);
+    expect(empAList.status).toBe(200);
+    expect((empAList.body as Array<Record<string, unknown>>).some((d) => d.id === docId)).toBe(true);
+
+    const empAFile = await request(app)
+      .get(`/api/v1/documents/${docId}/file?download=1`)
+      .set("Authorization", `Bearer ${empA.accessToken}`);
+    expect(empAFile.status).toBe(200);
+    expect(empAFile.headers["content-disposition"]).toContain("10th_v1.pdf");
+
+    // Unassigned Employee B is blocked from accessing Student A's document (IDOR)
+    const empBFile = await request(app)
+      .get(`/api/v1/documents/${docId}/file`)
+      .set("Authorization", `Bearer ${empB.accessToken}`);
+    expect(empBFile.status).toBe(403);
+
+    // Replacement preserves version history (v1 + v2) without exposing object_key
+    const pdfBytesV2 = Buffer.from("%PDF-1.4\n2 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+    const up2 = await request(app)
+      .post(
+        `/api/v1/documents/portal/${portalToken}/upload?file_name=10th_v2.pdf&category=Academic&document_type=10th%20Original%20Certificate&title=10th%20Original%20Certificate`,
+      )
+      .set("Content-Type", "application/pdf")
+      .send(pdfBytesV2);
+    expect(up2.status).toBe(201);
+    expect(up2.body.document_id).toBe(docId);
+
+    const vers = await request(app)
+      .get(`/api/v1/documents/${docId}/versions`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(vers.status).toBe(200);
+    expect((vers.body as Array<Record<string, unknown>>).length).toBe(2);
+    expect((vers.body as Array<Record<string, unknown>>)[0]?.version_number).toBe(2);
+    expect((vers.body as Array<Record<string, unknown>>)[0]?.file_name).toBe("10th_v2.pdf");
+    expect((vers.body as Array<Record<string, unknown>>)[0]?.object_key).toBeUndefined();
+  });
 });
