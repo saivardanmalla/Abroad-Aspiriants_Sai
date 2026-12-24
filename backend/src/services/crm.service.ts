@@ -612,3 +612,126 @@ export async function listAuditLogs(p: Principal, limit = 100) {
     .toArray();
   return stripIds(rows);
 }
+
+export async function deleteLead(
+  p: Principal,
+  leadId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const leadsCol = await getCollection<{ id: string; assigned_counselor_id?: string | null }>(
+    COLLECTIONS.leads,
+  );
+  const existing = await leadsCol.findOne(
+    { id: leadId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, assigned_counselor_id: 1 } },
+  );
+  if (!existing) throw new NotFoundError("Lead not found");
+  if (
+    p.isCounselorOnly &&
+    existing.assigned_counselor_id &&
+    existing.assigned_counselor_id !== p.employeeId
+  ) {
+    throw new ForbiddenError("You are not authorized to delete this lead");
+  }
+
+  await leadsCol.deleteOne({ id: existing.id, organization_id: p.organizationId });
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "lead.deleted",
+    resourceType: "lead",
+    resourceId: existing.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+  });
+
+  return { id: existing.id, deleted: true };
+}
+
+export async function deleteApplication(
+  p: Principal,
+  applicationId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const [appsCol, histCol] = await Promise.all([
+    getCollection<{ id: string; student_id: string }>(COLLECTIONS.applications),
+    getCollection(COLLECTIONS.applicationStatusHistory),
+  ]);
+  const existing = await appsCol.findOne(
+    { id: applicationId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, student_id: 1 } },
+  );
+  if (!existing) throw new NotFoundError("Application not found");
+
+  await Promise.all([
+    histCol.deleteMany({ application_id: existing.id, organization_id: p.organizationId }),
+    appsCol.deleteOne({ id: existing.id, organization_id: p.organizationId }),
+  ]);
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "application.deleted",
+    resourceType: "application",
+    resourceId: existing.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    metadata: { student_id: existing.student_id },
+  });
+
+  return { id: existing.id, deleted: true };
+}
+
+export async function deleteUniversity(
+  p: Principal,
+  universityId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const [univCol, progCol, appsCol] = await Promise.all([
+    getCollection<{ id: string; name?: string }>(COLLECTIONS.universities),
+    getCollection(COLLECTIONS.universityPrograms),
+    getCollection(COLLECTIONS.applications),
+  ]);
+  const existing = await univCol.findOne(
+    { id: universityId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, name: 1 } },
+  );
+  if (!existing) throw new NotFoundError("University not found");
+
+  const refCount = await appsCol.countDocuments({
+    organization_id: p.organizationId,
+    university_id: existing.id,
+  });
+  if (refCount > 0) {
+    throw new ConflictError(
+      `Cannot delete university while ${refCount} student ${refCount === 1 ? "application references" : "applications reference"} it.`,
+    );
+  }
+
+  await Promise.all([
+    progCol.deleteMany({ university_id: existing.id, organization_id: p.organizationId }),
+    univCol.deleteOne({ id: existing.id, organization_id: p.organizationId }),
+  ]);
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "university.deleted",
+    resourceType: "university",
+    resourceId: existing.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+  });
+
+  return { id: existing.id, deleted: true };
+}

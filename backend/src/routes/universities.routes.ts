@@ -2,11 +2,13 @@ import { Router, type Router as ExpressRouter } from "express";
 import {
   authenticate,
   authorizePermission,
+  authorizeRole,
   authorizeStudentAccess,
 } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
 import {
   createUniversity,
+  deleteUniversity,
   evaluateStudentEligibility,
   listUniversities,
 } from "../services/crm.service.js";
@@ -46,6 +48,25 @@ universitiesRouter.post(
     try {
       const result = await evaluateStudentEligibility(req.principal!, String(req.params.studentId));
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+universitiesRouter.delete(
+  "/:id",
+  authorizeRole("admin", "super_admin"),
+  authorizePermission("universities.manage"),
+  async (req, res, next) => {
+    try {
+      const out = await deleteUniversity(req.principal!, String(req.params.id), {
+        requestId: req.requestId,
+        ipAddress: req.ip,
+        userAgent:
+          typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+      });
+      res.json(out);
     } catch (err) {
       next(err);
     }

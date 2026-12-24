@@ -4,6 +4,7 @@ import {
   authenticate,
   authorizeDocumentAccess,
   authorizePermission,
+  authorizeRole,
   authorizeStudentAccess,
   validateUploadToken,
 } from "../middleware/auth.middleware.js";
@@ -11,6 +12,7 @@ import { portalLimiter } from "../middleware/rate-limit.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
 import {
   createPortalUploadToken,
+  deleteDocumentWithFile,
   downloadDocumentBySignedToken,
   getPortalContext,
   issueSignedDownloadUrl,
@@ -275,6 +277,25 @@ documentsRouter.post(
         reqMeta(req),
       );
       res.json(doc);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+documentsRouter.delete(
+  "/:documentId",
+  authenticate(),
+  authorizeRole("admin", "super_admin"),
+  authorizeDocumentAccess("documentId"),
+  async (req, res, next) => {
+    try {
+      const result = await deleteDocumentWithFile(
+        req.principal!,
+        String(req.params.documentId),
+        reqMeta(req),
+      );
+      res.json(result);
     } catch (err) {
       next(err);
     }

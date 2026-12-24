@@ -1,7 +1,7 @@
 import { Router, type Router as ExpressRouter } from "express";
 import { authenticate, authorizePermission } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
-import { convertLead, createLead, listScopedLeads } from "../services/crm.service.js";
+import { convertLead, createLead, deleteLead, listScopedLeads } from "../services/crm.service.js";
 import { createLeadSchema } from "../validators/crm.validators.js";
 
 export const leadsRouter: ExpressRouter = Router();
@@ -43,6 +43,15 @@ leadsRouter.post("/:id/convert", authorizePermission("leads.update"), async (req
   try {
     const out = await convertLead(req.principal!, String(req.params.id));
     res.status(201).json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
+leadsRouter.delete("/:id", authorizePermission("leads.update"), async (req, res, next) => {
+  try {
+    const out = await deleteLead(req.principal!, String(req.params.id), reqMeta(req));
+    res.json(out);
   } catch (err) {
     next(err);
   }

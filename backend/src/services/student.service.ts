@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { COLLECTIONS, getCollection, nextSequence, stripId, stripIds } from "../repositories/db.js";
 import type { Principal } from "../types/auth.js";
 import { BadRequestError, NotFoundError } from "../utils/errors.js";
+import { deleteVaultObject } from "../utils/file-security.js";
 import { recordAuditEvent } from "./audit.service.js";
 
 function escapeRegex(value: string): string {
@@ -310,6 +311,36 @@ export async function archiveStudent(
     throw new NotFoundError("Student not found");
   }
 
+  // Gather document IDs & GridFS object keys BEFORE deleting metadata so binary files are cleaned up
+  const [docsCol, versionsCol, verifsCol] = await Promise.all([
+    getCollection<{ id: string }>(COLLECTIONS.documents),
+    getCollection<{ document_id: string; object_key?: string }>(COLLECTIONS.documentVersions),
+    getCollection(COLLECTIONS.documentVerifications),
+  ]);
+  const studentDocs = await docsCol
+    .find({ student_id: studentId, organization_id: p.organizationId }, { projection: { _id: 0, id: 1 } })
+    .toArray();
+  const studentDocIds = studentDocs.map((d) => d.id);
+  const verRows = studentDocIds.length
+    ? await versionsCol
+        .find(
+          {
+            organization_id: p.organizationId,
+            $or: [{ student_id: studentId }, { document_id: { $in: studentDocIds } }],
+          },
+          { projection: { _id: 0, object_key: 1 } },
+        )
+        .toArray()
+    : [];
+  const candidateKeys = [...new Set(verRows.map((v) => v.object_key).filter((k): k is string => Boolean(k)))];
+
+  if (studentDocIds.length > 0) {
+    await Promise.all([
+      versionsCol.deleteMany({ organization_id: p.organizationId, document_id: { $in: studentDocIds } }),
+      verifsCol.deleteMany({ organization_id: p.organizationId, document_id: { $in: studentDocIds } }),
+    ]);
+  }
+
   // Clean up associated student-scoped records while preserving immutable audit_logs
   const relatedCollections = [
     COLLECTIONS.studentAssignments,
@@ -341,6 +372,20 @@ export async function archiveStudent(
     }),
   );
 
+  // Remove exclusively owned binary files from MongoDB GridFS / local vault
+  let deletedFilesCount = 0;
+  for (const key of candidateKeys) {
+    const stillReferenced = await versionsCol.countDocuments({ object_key: key });
+    if (stillReferenced === 0) {
+      try {
+        const removed = await deleteVaultObject(key);
+        if (removed) deletedFilesCount += 1;
+      } catch {
+        // Non-fatal: metadata already removed; log omitted to avoid exposing storage paths
+      }
+    }
+  }
+
   await recordAuditEvent({
     organizationId: p.organizationId,
     actorId: p.userId,
@@ -356,6 +401,7 @@ export async function archiveStudent(
       student_code: existing.student_code,
       email: existing.email ?? null,
       permanent: true,
+      deleted_files: deletedFilesCount,
     },
   });
 
@@ -364,6 +410,7 @@ export async function archiveStudent(
     student_code: existing.student_code,
     deleted: true,
     is_archived: true,
+    deleted_files: deletedFilesCount,
   };
 }
 
@@ -387,6 +434,39 @@ export async function bulkDeleteStudents(
   }
 
   await studentsCol.deleteMany({ id: { $in: targetIds }, organization_id: p.organizationId });
+
+  // Collect document IDs & binary object keys before deleting metadata
+  const [docsCol, versionsCol, verifsCol] = await Promise.all([
+    getCollection<{ id: string }>(COLLECTIONS.documents),
+    getCollection<{ document_id: string; object_key?: string }>(COLLECTIONS.documentVersions),
+    getCollection(COLLECTIONS.documentVerifications),
+  ]);
+  const studentDocs = await docsCol
+    .find(
+      { student_id: { $in: targetIds }, organization_id: p.organizationId },
+      { projection: { _id: 0, id: 1 } },
+    )
+    .toArray();
+  const studentDocIds = studentDocs.map((d) => d.id);
+  const verRows = studentDocIds.length
+    ? await versionsCol
+        .find(
+          {
+            organization_id: p.organizationId,
+            $or: [{ student_id: { $in: targetIds } }, { document_id: { $in: studentDocIds } }],
+          },
+          { projection: { _id: 0, object_key: 1 } },
+        )
+        .toArray()
+    : [];
+  const candidateKeys = [...new Set(verRows.map((v) => v.object_key).filter((k): k is string => Boolean(k)))];
+
+  if (studentDocIds.length > 0) {
+    await Promise.all([
+      versionsCol.deleteMany({ organization_id: p.organizationId, document_id: { $in: studentDocIds } }),
+      verifsCol.deleteMany({ organization_id: p.organizationId, document_id: { $in: studentDocIds } }),
+    ]);
+  }
 
   const relatedCollections = [
     COLLECTIONS.studentAssignments,
@@ -418,6 +498,19 @@ export async function bulkDeleteStudents(
     }),
   );
 
+  let deletedFilesCount = 0;
+  for (const key of candidateKeys) {
+    const stillReferenced = await versionsCol.countDocuments({ object_key: key });
+    if (stillReferenced === 0) {
+      try {
+        const removed = await deleteVaultObject(key);
+        if (removed) deletedFilesCount += 1;
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
   await recordAuditEvent({
     organizationId: p.organizationId,
     actorId: p.userId,
@@ -432,11 +525,12 @@ export async function bulkDeleteStudents(
     metadata: {
       deleted_count: targetIds.length,
       deleted_ids: targetIds,
+      deleted_files: deletedFilesCount,
       permanent: true,
     },
   });
 
-  return { deleted_count: targetIds.length, deleted_ids: targetIds };
+  return { deleted_count: targetIds.length, deleted_ids: targetIds, deleted_files: deletedFilesCount };
 }
 
 export async function deferStudentIntake(

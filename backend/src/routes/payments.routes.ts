@@ -9,6 +9,7 @@ import {
 import { validateBody } from "../middleware/validate.middleware.js";
 import {
   createPaymentRecord,
+  deletePaymentTransaction,
   getOrganizationPaymentDashboard,
   handleRazorpayWebhook,
   listScopedPayments,
@@ -175,6 +176,25 @@ paymentsRouter.post(
         reqMeta(req),
       );
       res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+paymentsRouter.delete(
+  "/transactions/:txnId",
+  authenticate(),
+  authorizeRole("admin", "super_admin"),
+  authorizePermission("payments.update"),
+  async (req, res, next) => {
+    try {
+      const result = await deletePaymentTransaction(
+        req.principal!,
+        String(req.params.txnId),
+        reqMeta(req),
+      );
+      res.json(result);
     } catch (err) {
       next(err);
     }

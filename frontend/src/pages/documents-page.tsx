@@ -13,6 +13,7 @@ import { DocumentStatusBadge } from "@/components/documents/document-status-badg
 import { DocumentDetailsDrawer } from "@/components/documents/document-details-drawer";
 import { DOCUMENT_CATEGORIES, documentStats, statusLabel } from "@/lib/documents";
 import {
+  deleteBackendDocument,
   downloadBackendDocument,
   fetchBackendDocuments,
   mapBackendDocToStudentDocument,
@@ -479,15 +480,43 @@ export function DocumentsPage() {
       <ConfirmDialog
         open={!!pendingDelete}
         onOpenChange={(v) => !v && setPendingDelete(null)}
-        title="Delete documents?"
-        description="This action cannot be undone."
+        title={`Delete ${pendingDelete?.length === 1 ? "document" : `${pendingDelete?.length ?? 0} documents`}?`}
+        description="This permanently removes the document metadata and its stored binary file from MongoDB GridFS. This action cannot be undone."
         confirmLabel="Delete"
         onConfirm={() => {
-          if (pendingDelete) {
-            remove(pendingDelete);
-            toast.success("Document deleted");
-            setPendingDelete(null);
-          }
+          if (!pendingDelete) return;
+          const ids = pendingDelete;
+          setPendingDelete(null);
+          void (async () => {
+            const backendDeleted: string[] = [];
+            const localOnly: string[] = [];
+            const failed: string[] = [];
+            for (const id of ids) {
+              const target = documents.find((d) => d.id === id);
+              if (target?.backendId) {
+                try {
+                  await deleteBackendDocument(target.backendId);
+                  backendDeleted.push(id);
+                } catch {
+                  failed.push(id);
+                }
+              } else {
+                localOnly.push(id);
+              }
+            }
+            const confirmedLocal = [...backendDeleted, ...localOnly];
+            if (confirmedLocal.length > 0) remove(confirmedLocal);
+            if (backendDeleted.length > 0) void loadRemoteDocs();
+            if (failed.length > 0) {
+              toast.error(
+                `Deleted ${confirmedLocal.length}; failed to delete ${failed.length} from database.`,
+              );
+            } else {
+              toast.success(
+                `Deleted ${confirmedLocal.length} ${confirmedLocal.length === 1 ? "document" : "documents"}`,
+              );
+            }
+          })();
         }}
       />
     </div>

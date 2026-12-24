@@ -178,3 +178,10 @@ export async function verifyBackendDocument(
     body: JSON.stringify({ decision, ...(notes ? { notes } : {}) }),
   });
 }
+
+export async function deleteBackendDocument(documentId: string) {
+  return apiRequest<{ id: string; deleted: boolean; deleted_files?: number }>(
+    `/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" },
+  );
+}

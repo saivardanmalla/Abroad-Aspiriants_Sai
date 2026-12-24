@@ -3,11 +3,13 @@ import {
   authenticate,
   authorizeApplicationAccess,
   authorizePermission,
+  authorizeRole,
   authorizeStudentAccess,
 } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
 import {
   createApplication,
+  deleteApplication,
   listScopedApplications,
   updateApplicationStatus,
 } from "../services/crm.service.js";
@@ -66,6 +68,24 @@ applicationsRouter.patch(
         reqMeta(req),
       );
       res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+applicationsRouter.delete(
+  "/:id",
+  authorizeRole("admin", "super_admin"),
+  authorizeApplicationAccess("id"),
+  async (req, res, next) => {
+    try {
+      const out = await deleteApplication(
+        req.principal!,
+        String(req.params.id),
+        reqMeta(req),
+      );
+      res.json(out);
     } catch (err) {
       next(err);
     }

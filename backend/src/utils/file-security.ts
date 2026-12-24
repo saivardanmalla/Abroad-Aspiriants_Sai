@@ -150,3 +150,27 @@ export async function readVaultObject(objectKey: string): Promise<Buffer> {
   }
   return readVaultFile(objectKey);
 }
+
+/**
+ * Permanently delete a stored document object from MongoDB GridFS (`document_vault`)
+ * or the local vault directory. Safe to call even if the object is already gone.
+ */
+export async function deleteVaultObject(objectKey: string): Promise<boolean> {
+  if (!objectKey) return false;
+  if (env.STORAGE_PROVIDER === "mongodb") {
+    const db = await getDb();
+    const bucket = new GridFSBucket(db, { bucketName: "document_vault" });
+    const files = await bucket.find({ filename: objectKey }).toArray();
+    if (files.length === 0) return false;
+    for (const f of files) {
+      await bucket.delete(f._id);
+    }
+    return true;
+  }
+  const target = resolveVaultPath(objectKey);
+  if (fs.existsSync(target)) {
+    fs.unlinkSync(target);
+    return true;
+  }
+  return false;
+}

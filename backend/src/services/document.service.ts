@@ -11,7 +11,12 @@ import {
   verifySignedDownloadToken,
 } from "../utils/crypto.js";
 import { BadRequestError, ForbiddenError, NotFoundError } from "../utils/errors.js";
-import { readVaultObject, validateUploadedDocument, writeVaultObject } from "../utils/file-security.js";
+import {
+  deleteVaultObject,
+  readVaultObject,
+  validateUploadedDocument,
+  writeVaultObject,
+} from "../utils/file-security.js";
 import { recordAuditEvent } from "./audit.service.js";
 
 const VALID_CATEGORIES = new Set<string>(DOCUMENT_CATEGORIES);
@@ -806,4 +811,75 @@ export async function verifyOrRejectDocument(
   });
 
   return stripId(updated as Record<string, unknown>);
+}
+
+/**
+ * Permanently delete a document, its version/verification history, and any
+ * exclusively referenced binary object in MongoDB GridFS / local vault.
+ */
+export async function deleteDocumentWithFile(
+  p: Principal,
+  documentId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const [docsCol, versionsCol, verifsCol] = await Promise.all([
+    getCollection<{ id: string; student_id: string; title?: string }>(COLLECTIONS.documents),
+    getCollection<{ document_id: string; object_key?: string }>(COLLECTIONS.documentVersions),
+    getCollection(COLLECTIONS.documentVerifications),
+  ]);
+
+  const doc = await docsCol.findOne(
+    { id: documentId, organization_id: p.organizationId },
+    { projection: { _id: 0, id: 1, student_id: 1, title: 1 } },
+  );
+  if (!doc) throw new NotFoundError("Document not found");
+
+  const verRows = await versionsCol
+    .find(
+      { document_id: doc.id, organization_id: p.organizationId },
+      { projection: { _id: 0, object_key: 1 } },
+    )
+    .toArray();
+  const candidateKeys = [
+    ...new Set(verRows.map((v) => v.object_key).filter((k): k is string => Boolean(k))),
+  ];
+
+  await Promise.all([
+    verifsCol.deleteMany({ document_id: doc.id, organization_id: p.organizationId }),
+    versionsCol.deleteMany({ document_id: doc.id, organization_id: p.organizationId }),
+    docsCol.deleteOne({ id: doc.id, organization_id: p.organizationId }),
+  ]);
+
+  let deletedFiles = 0;
+  for (const key of candidateKeys) {
+    const stillReferenced = await versionsCol.countDocuments({ object_key: key });
+    if (stillReferenced === 0) {
+      try {
+        const removed = await deleteVaultObject(key);
+        if (removed) deletedFiles += 1;
+      } catch {
+        // non-fatal after DB delete; avoids leaking internal paths
+      }
+    }
+  }
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "document.deleted",
+    resourceType: "document",
+    resourceId: doc.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    metadata: {
+      student_id: doc.student_id,
+      deleted_files: deletedFiles,
+      deleted_versions: verRows.length,
+    },
+  });
+
+  return { id: doc.id, deleted: true, deleted_files: deletedFiles };
 }

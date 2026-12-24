@@ -1080,4 +1080,172 @@ describe("Abroad Aspirants Consolidated Backend Security Suite", () => {
     expect((vers.body as Array<Record<string, unknown>>)[0]?.file_name).toBe("10th_v2.pdf");
     expect((vers.body as Array<Record<string, unknown>>)[0]?.object_key).toBeUndefined();
   });
+
+  it("15. Centralized deletion: documents (+GridFS file), payment txn recalculation, leads, applications, university ref guard, and employee deletion", async () => {
+    const admin = await loginAs("admin@abroad.test", "AdminPass123!");
+    const empA = await loginAs("emp.a@abroad.test", "EmpPass123!");
+
+    // 1. Document deletion removes metadata AND physical stored object (404 afterwards)
+    const tokRes = await request(app)
+      .post("/api/v1/documents/portal-tokens")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        student_id: STUDENT_A_ID,
+        expires_in_hours: 24,
+        allowed_categories: ["Academic"],
+        scopes: ["documents:read", "documents:upload"],
+        max_uploads: 5,
+      });
+    const portalToken = tokRes.body.portal_token as string;
+    const up = await request(app)
+      .post(
+        `/api/v1/documents/portal/${portalToken}/upload?file_name=del_test.pdf&category=Academic&document_type=12th%20Original%20Certificate&title=12th%20Original%20Certificate`,
+      )
+      .set("Content-Type", "application/pdf")
+      .send(Buffer.from("%PDF-1.4\n3 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"));
+    expect(up.status).toBe(201);
+    const delDocId = up.body.document_id as string;
+
+    // Non-admin employee cannot permanently delete document -> 403
+    const empDelDoc = await request(app)
+      .delete(`/api/v1/documents/${delDocId}`)
+      .set("Authorization", `Bearer ${empA.accessToken}`);
+    expect(empDelDoc.status).toBe(403);
+
+    const adminDelDoc = await request(app)
+      .delete(`/api/v1/documents/${delDocId}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(adminDelDoc.status).toBe(200);
+    expect(adminDelDoc.body.deleted).toBe(true);
+
+    const afterDelFile = await request(app).get(
+      `/api/v1/documents/portal/${portalToken}/files/${delDocId}`,
+    );
+    expect(afterDelFile.status).toBe(404);
+
+    // 2. Payment transaction deletion recalculates balance & status
+    const rec = await request(app)
+      .post("/api/v1/payments/record")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        student_id: STUDENT_B_ID,
+        total_fee: 50000,
+        discount: 0,
+        amount_paid: 20000,
+        payment_method: "UPI",
+        payment_date: "2026-12-25",
+      });
+    expect(rec.status).toBe(200);
+    const txnId = rec.body.transaction_id as string;
+
+    const delTxn = await request(app)
+      .delete(`/api/v1/payments/transactions/${txnId}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(delTxn.status).toBe(200);
+    expect(delTxn.body.paid_amount).toBe(0);
+    expect(delTxn.body.remaining_balance).toBe(50000);
+    expect(delTxn.body.status).toBe("Unpaid");
+
+    // 3. Lead deletion
+    const lead = await request(app)
+      .post("/api/v1/leads")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        full_name: "Delete Lead Test",
+        phone: "9876501234",
+        email: "del.lead@test.local",
+        source: "Website",
+      });
+    expect(lead.status).toBe(201);
+    const delLead = await request(app)
+      .delete(`/api/v1/leads/${lead.body.id}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(delLead.status).toBe(200);
+
+    // 4. University deletion blocked by active application, then succeeds after app deletion
+    const uni = await request(app)
+      .post("/api/v1/universities")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({ name: "Delete Test Uni", country: "Germany", is_partner: true });
+    expect(uni.status).toBe(201);
+    const appRes = await request(app)
+      .post("/api/v1/applications")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        student_id: STUDENT_A_ID,
+        university_id: uni.body.id,
+        program_id: PROG_ID,
+        intake: "Sep 2027",
+      });
+    expect(appRes.status).toBe(201);
+
+    const uniBlocked = await request(app)
+      .delete(`/api/v1/universities/${uni.body.id}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(uniBlocked.status).toBe(409);
+
+    const delApp = await request(app)
+      .delete(`/api/v1/applications/${appRes.body.id}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(delApp.status).toBe(200);
+
+    const uniOk = await request(app)
+      .delete(`/api/v1/universities/${uni.body.id}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(uniOk.status).toBe(200);
+
+    // 5. Employee deletion revokes sessions & preserves assigned student
+    const tempEmp = await request(app)
+      .post("/api/v1/employees")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({
+        email: "temp.del@abroad.test",
+        full_name: "Temp Delete Emp",
+        password: "TempPass123!",
+      });
+    expect(tempEmp.status).toBe(201);
+    const tempEmpId = tempEmp.body.id as string;
+    const tempLogin = await loginAs("temp.del@abroad.test", "TempPass123!");
+
+    const studentsCol = await getCollection(COLLECTIONS.students);
+    const preservedStuId = crypto.randomUUID();
+    await studentsCol.insertOne({
+      id: preservedStuId,
+      organization_id: ORG_ID,
+      assigned_counselor_id: tempEmpId,
+      student_code: "STU_KEEP",
+      first_name: "Keep",
+      last_name: "Me",
+      email: "keep@student.test",
+      phone: "+919999998888",
+      intake: "Sep 2027",
+      intake_status: "Current Intake Student",
+      visa_status: "Not Started",
+      extra_metadata: {},
+      version: 1,
+      is_archived: false,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+
+    const delEmp = await request(app)
+      .delete(`/api/v1/employees/${tempEmpId}`)
+      .set("Authorization", `Bearer ${admin.accessToken}`);
+    expect(delEmp.status).toBe(200);
+    expect(delEmp.body.deleted).toBe(true);
+
+    // Deleted employee session immediately rejected
+    const afterDelMe = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${tempLogin.accessToken}`);
+    expect(afterDelMe.status).toBe(401);
+
+    // Assigned student is preserved with assigned_counselor_id cleared
+    const keptStudent = await studentsCol.findOne(
+      { id: preservedStuId },
+      { projection: { _id: 0, assigned_counselor_id: 1 } },
+    );
+    expect(keptStudent).toBeTruthy();
+    expect(keptStudent?.assigned_counselor_id).toBeNull();
+  });
 });

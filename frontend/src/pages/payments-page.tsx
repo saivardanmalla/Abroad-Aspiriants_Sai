@@ -13,7 +13,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, RefreshCw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { PageHeader } from "@/components/page-header";
 import { DataTable } from "@/components/data-table";
@@ -159,6 +161,8 @@ export function PaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [pendingDeleteTxn, setPendingDeleteTxn] = useState<DashboardTransaction | null>(null);
+  const [deletingTxn, setDeletingTxn] = useState(false);
 
   const [dateRange, setDateRange] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
@@ -385,8 +389,31 @@ export function PaymentsPage() {
           </span>
         ),
       },
+      ...(role === "admin"
+        ? [
+            {
+              id: "txnActions",
+              header: "",
+              enableSorting: false,
+              cell: ({ row }: { row: { original: DashboardTransaction } }) =>
+                row.original.id.startsWith("legacy-txn-") ? null : (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingDeleteTxn(row.original);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                ),
+            },
+          ]
+        : []),
     ],
-    [],
+    [role],
   );
 
   const summary = data?.summary;
@@ -803,6 +830,30 @@ export function PaymentsPage() {
           onPaymentRecorded={() => void loadDashboard()}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteTxn)}
+        onOpenChange={(v) => !v && !deletingTxn && setPendingDeleteTxn(null)}
+        title="Delete payment transaction?"
+        description={`This permanently removes the ₹${pendingDeleteTxn?.amount ?? 0} transaction for ${pendingDeleteTxn?.student_name ?? "student"} and recalculates total paid, remaining balance, and payment status in MongoDB.`}
+        confirmLabel={deletingTxn ? "Deleting…" : "Delete transaction"}
+        onConfirm={() => {
+          if (!pendingDeleteTxn || deletingTxn) return;
+          setDeletingTxn(true);
+          void apiRequest(`/payments/transactions/${encodeURIComponent(pendingDeleteTxn.id)}`, {
+            method: "DELETE",
+          })
+            .then(() => {
+              toast.success("Transaction deleted and balances recalculated");
+              setPendingDeleteTxn(null);
+              void loadDashboard();
+            })
+            .catch((err: unknown) => {
+              toast.error(err instanceof ApiError ? err.detail : "Failed to delete transaction");
+            })
+            .finally(() => setDeletingTxn(false));
+        }}
+      />
     </div>
   );
 }

@@ -19,8 +19,13 @@ import { DocumentStatusBadge } from "@/components/documents/document-status-badg
 import { DocumentPreview } from "@/components/documents/document-preview";
 import { DocumentVersionHistory } from "@/components/documents/document-version-history";
 import { DocumentRejectModal } from "@/components/documents/document-reject-modal";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { formatDateTime, formatShortDate } from "@/lib/format";
-import { downloadBackendDocument, verifyBackendDocument } from "@/lib/document-api";
+import {
+  deleteBackendDocument,
+  downloadBackendDocument,
+  verifyBackendDocument,
+} from "@/lib/document-api";
 import { getFileData } from "@/lib/file-cache";
 import { useAppStore } from "@/lib/store";
 import { useWorkspace } from "@/lib/workspace";
@@ -51,6 +56,9 @@ export function DocumentDetailsDrawer({
   const { role } = useWorkspace();
   const [rejectOpen, setRejectOpen] = useState(false);
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const removeDocs = useAppStore((s) => s.deleteDocuments);
   const [reason, setReason] = useState("Current document is unclear.");
   const [message, setMessage] = useState("Please upload a clear high-resolution scan.");
   const [due, setDue] = useState("");
@@ -145,6 +153,14 @@ export function DocumentDetailsDrawer({
                 {canReview && (
                   <DropdownMenuItem onClick={() => setReplaceOpen(true)}>
                     Request replacement
+                  </DropdownMenuItem>
+                )}
+                {role === "admin" && doc.backendId && (
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={() => setDeleteOpen(true)}
+                  >
+                    Delete document
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -296,6 +312,29 @@ export function DocumentDetailsDrawer({
         </SheetContent>
       </Sheet>
       <DocumentRejectModal open={rejectOpen} onOpenChange={setRejectOpen} document={doc} />
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(v) => !v && !deleting && setDeleteOpen(false)}
+        title="Delete this document?"
+        description="This permanently removes the document record and its stored file from MongoDB GridFS."
+        confirmLabel={deleting ? "Deleting…" : "Delete"}
+        onConfirm={() => {
+          if (!doc.backendId || deleting) return;
+          setDeleting(true);
+          void deleteBackendDocument(doc.backendId)
+            .then(() => {
+              removeDocs([doc.id]);
+              toast.success("Document permanently deleted");
+              setDeleteOpen(false);
+              onOpenChange(false);
+              onStatusChanged?.();
+            })
+            .catch((err: unknown) => {
+              toast.error(err instanceof Error ? err.message : "Failed to delete document");
+            })
+            .finally(() => setDeleting(false));
+        }}
+      />
     </>
   );
 }

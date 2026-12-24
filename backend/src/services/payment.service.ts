@@ -1379,3 +1379,121 @@ export async function handleRazorpayWebhook(rawBuf: Buffer, signatureHeader: str
 
   return { status: "processed" };
 }
+
+/**
+ * Admin-only permanent deletion of a recorded payment transaction.
+ * Recalculates the parent payment record and student extra_metadata summary atomically in cents.
+ */
+export async function deletePaymentTransaction(
+  p: Principal,
+  transactionId: string,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  if (transactionId.startsWith("legacy-txn-")) {
+    throw new BadRequestError(
+      "Legacy opening balances recovered from student profiles cannot be deleted as ledger transactions.",
+    );
+  }
+
+  const [auditCol, paymentsCol, studentsCol] = await Promise.all([
+    getCollection<{
+      id: string;
+      payment_id: string;
+      student_id: string;
+      event_type: string;
+      amount_delta: string;
+    }>(COLLECTIONS.paymentAuditHistory),
+    getCollection<PaymentDoc>(COLLECTIONS.payments),
+    getCollection(COLLECTIONS.students),
+  ]);
+
+  const txn = await auditCol.findOne(
+    { id: transactionId, organization_id: p.organizationId },
+    { projection: { _id: 0 } },
+  );
+  if (!txn) throw new NotFoundError("Payment transaction not found");
+
+  await auditCol.deleteOne({ id: txn.id, organization_id: p.organizationId });
+
+  const payment = await paymentsCol.findOne(
+    { id: txn.payment_id, organization_id: p.organizationId },
+    { projection: { _id: 0 } },
+  );
+
+  let nextPaidCents = 0;
+  let nextStatus: "Paid" | "Partially Paid" | "Unpaid" = "Unpaid";
+  let nextRemainingCents = 0;
+
+  if (payment) {
+    const remainingTxns = await auditCol
+      .find(
+        {
+          payment_id: payment.id,
+          organization_id: p.organizationId,
+          event_type: { $in: ["installment_recorded", "payment_recorded", "legacy_opening_balance"] },
+        },
+        { projection: { _id: 0, amount_delta: 1 } },
+      )
+      .toArray();
+
+    nextPaidCents = remainingTxns.reduce((sum, r) => sum + toCentsAllowZero(r.amount_delta), 0);
+    const totalFeeCents = toCentsAllowZero(payment.amount);
+    const discountCents = Math.min(totalFeeCents, toCentsAllowZero(payment.discount));
+    const netCents = Math.max(0, totalFeeCents - discountCents);
+    nextRemainingCents = Math.max(0, netCents - nextPaidCents);
+    nextStatus =
+      nextPaidCents <= 0 ? "Unpaid" : nextRemainingCents <= 0 ? "Paid" : "Partially Paid";
+
+    const now = new Date();
+    await paymentsCol.updateOne(
+      { id: payment.id, organization_id: p.organizationId },
+      {
+        $set: {
+          paid_amount: formatCents(nextPaidCents),
+          status: nextStatus,
+          updated_at: now,
+        },
+      },
+    );
+
+    await studentsCol.updateOne(
+      { id: payment.student_id, organization_id: p.organizationId },
+      {
+        $set: {
+          "extra_metadata.paidAmount": nextPaidCents / 100,
+          "extra_metadata.paymentStatus": nextStatus,
+          updated_at: now,
+        },
+      },
+    );
+  }
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "payment.transaction_deleted",
+    resourceType: "payment_transaction",
+    resourceId: txn.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    metadata: {
+      payment_id: txn.payment_id,
+      student_id: txn.student_id,
+      removed_amount: txn.amount_delta,
+      recalculated_paid: formatCents(nextPaidCents),
+      recalculated_status: nextStatus,
+    },
+  });
+
+  return {
+    deleted: true,
+    transaction_id: txn.id,
+    payment_id: txn.payment_id,
+    paid_amount: nextPaidCents / 100,
+    remaining_balance: nextRemainingCents / 100,
+    status: nextStatus,
+  };
+}
