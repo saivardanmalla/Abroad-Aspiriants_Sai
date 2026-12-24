@@ -8,7 +8,13 @@ import { DocumentStatusBadge } from "@/components/documents/document-status-badg
 import { DocumentUpload } from "@/components/documents/document-upload";
 import { DocumentPreview } from "@/components/documents/document-preview";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { documentStats, isOverdue, isSubmitted, portalEffectiveStatus } from "@/lib/documents";
+import {
+  documentStats,
+  isOverdue,
+  isSubmitted,
+  MASTER_DOCUMENT_CHECKLIST,
+  portalEffectiveStatus,
+} from "@/lib/documents";
 import { formatShortDate } from "@/lib/format";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { useAppStore } from "@/lib/store";
@@ -187,81 +193,159 @@ export function StudentUploadPortal({ token }: { token: string }) {
         }
       }
 
-      return (
-        <main className="mx-auto flex min-h-dvh max-w-lg flex-col gap-5 px-4 py-8">
-          <div className="flex items-center justify-between">
-            <Logo />
-            <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700">
-              Secure Portal
-            </span>
-          </div>
-          <Card className="p-5">
-            <h1 className="text-lg font-semibold">{remoteState.studentName}</h1>
-            <p className="text-sm text-muted-foreground">
-              {remoteState.intake ? `Intake: ${remoteState.intake}` : "Student Document Portal"}
-              {remoteState.expiresAt && formatShortDate(remoteState.expiresAt)
-                ? ` · Expires ${formatShortDate(remoteState.expiresAt)}`
-                : ""}
-            </p>
-          </Card>
-          <Card className="grid gap-3 p-5">
-            <h2 className="text-sm font-semibold">Upload a document (PDF, JPG, PNG)</h2>
-            <select
-              className="h-9 rounded-md border bg-background px-3 text-sm"
-              value={remoteCategory}
-              onChange={(e) => setRemoteCategory(e.target.value)}
-            >
-              {remoteState.allowedCategories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              className="h-9 rounded-md border bg-background px-3 text-sm"
-              placeholder="Document title (e.g. Passport)"
-              value={remoteTitle}
-              onChange={(e) => setRemoteTitle(e.target.value)}
-            />
-            <input
-              type="file"
-              accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-              onChange={(e) => setRemoteFile(e.target.files?.[0] ?? null)}
-              className="text-sm"
-            />
-            <Button
-              type="button"
-              disabled={!remoteFile || remoteUploading}
-              onClick={() => void handleRemoteUpload()}
-            >
-              <Upload className="mr-1.5 size-4" />
-              {remoteUploading ? "Uploading..." : "Upload document"}
-            </Button>
-          </Card>
-          <Card className="grid gap-2 p-5">
-            <h2 className="text-sm font-semibold">
-              Uploaded Documents ({remoteState.documents.length})
-            </h2>
-            {remoteState.documents.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No documents uploaded yet.</p>
-            ) : (
-              remoteState.documents.map((d) => (
-                <div
-                  key={d.id}
-                  className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm"
-                >
-                  <div>
-                    <div className="font-medium">{d.title}</div>
-                    <div className="text-xs text-muted-foreground">{d.category}</div>
-                  </div>
-                  <span className="rounded-full bg-secondary px-2 py-0.5 text-xs">{d.status}</span>
+          const uploadedCount = MASTER_DOCUMENT_CHECKLIST.filter((item) =>
+            remoteState.documents.some(
+              (d) =>
+                (d.title || "").trim().toLowerCase() === item.name.trim().toLowerCase() ||
+                (d.document_type || "").trim().toLowerCase() === item.name.trim().toLowerCase(),
+            ),
+          ).length;
+          const totalCount = MASTER_DOCUMENT_CHECKLIST.length;
+          const pct = totalCount ? Math.round((uploadedCount / totalCount) * 100) : 0;
+
+          async function uploadChecklistItem(item: { name: string; category: string }, file: File) {
+            setRemoteUploading(true);
+            try {
+              const qs = new URLSearchParams({
+                file_name: file.name,
+                category: item.category,
+                document_type: item.name,
+                title: item.name,
+              });
+              const uploaded = await apiRequest<{
+                document_id: string;
+                file_name: string;
+              }>(
+                `/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": file.type || "application/pdf" },
+                  body: file,
+                },
+                false,
+              );
+              toast.success(`${item.name} uploaded securely`);
+              setRemoteState((prev) =>
+                prev.status === "ready"
+                  ? {
+                      ...prev,
+                      documents: [
+                        {
+                          id: uploaded.document_id,
+                          title: item.name,
+                          category: item.category,
+                          document_type: item.name,
+                          status: "Uploaded",
+                        },
+                        ...prev.documents,
+                      ],
+                    }
+                  : prev,
+              );
+            } catch (err: unknown) {
+              const msg =
+                err instanceof ApiError ? err.detail : "Network error while uploading document";
+              toast.error(msg);
+            } finally {
+              setRemoteUploading(false);
+            }
+          }
+
+          return (
+            <main className="mx-auto flex min-h-dvh max-w-2xl flex-col gap-5 px-4 py-8">
+              <div className="flex items-start justify-between">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Abroad Aspirants
+                  </p>
+                  <p className="text-base font-semibold">Student Document Portal</p>
+                  <h1 className="mt-2 text-lg font-bold">{remoteState.studentName}</h1>
+                  <p className="text-sm text-muted-foreground">
+                    {remoteState.intake ? remoteState.intake : "Student Document Portal"}
+                    {remoteState.expiresAt && formatShortDate(remoteState.expiresAt)
+                      ? ` · Expires ${formatShortDate(remoteState.expiresAt)}`
+                      : ""}
+                  </p>
                 </div>
-              ))
-            )}
-          </Card>
-        </main>
-      );
+                <Logo />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-lg font-semibold">Complete your document submission</h2>
+                <p className="text-sm text-muted-foreground">
+                  {uploadedCount} / {totalCount} documents submitted
+                </p>
+                <Progress value={pct} className="h-2" />
+                <p className="text-xs text-muted-foreground">
+                  {totalCount - uploadedCount} documents remaining
+                </p>
+              </div>
+
+              <Card className="grid grid-cols-2 gap-4 p-4">
+                <div>
+                  <p className="text-xs text-muted-foreground">Document completion</p>
+                  <p className="text-xl font-bold">
+                    {uploadedCount} / {totalCount}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{pct}%</p>
+                </div>
+                <div className="grid gap-1 text-xs text-muted-foreground">
+                  <span>
+                    {remoteState.documents.filter((d) => d.status === "Verified").length} Verified
+                  </span>
+                  <span>
+                    {remoteState.documents.filter((d) => d.status === "Under Review").length} Under
+                    Review
+                  </span>
+                  <span>{totalCount - uploadedCount} Pending</span>
+                </div>
+              </Card>
+
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">Required documents</h3>
+                {MASTER_DOCUMENT_CHECKLIST.map((item) => {
+                  const matched = remoteState.documents.find(
+                    (d) =>
+                      (d.title || "").trim().toLowerCase() === item.name.trim().toLowerCase() ||
+                      (d.document_type || "").trim().toLowerCase() ===
+                        item.name.trim().toLowerCase(),
+                  );
+                  return (
+                    <Card key={item.name} className="flex flex-col gap-3 p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="text-sm font-semibold">{item.name}</p>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium",
+                            matched
+                              ? "bg-emerald-500/10 text-emerald-700"
+                              : "bg-secondary text-muted-foreground",
+                          )}
+                        >
+                          {matched ? `✓ ${matched.status || "Submitted"}` : "! Pending"}
+                        </span>
+                      </div>
+                      <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
+                        <Upload className="size-3.5" />
+                        {remoteUploading ? "Uploading..." : matched ? "Replace" : "Upload"}
+                        <input
+                          type="file"
+                          className="hidden"
+                          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                          disabled={remoteUploading}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void uploadChecklistItem(item, f);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </Card>
+                  );
+                })}
+              </div>
+            </main>
+          );
     }
     if (remoteState.kind === "expired") {
       return (
