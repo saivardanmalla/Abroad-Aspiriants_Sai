@@ -1,4 +1,4 @@
-import { Check, FileText, Mail, QrCode, RotateCcw } from "lucide-react";
+import { Check, QrCode } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PortalLink } from "@/components/documents/portal-link";
 import { documentStats, portalEffectiveStatus } from "@/lib/documents";
@@ -9,12 +9,10 @@ export function PortalCreatedSuccess({
   portal,
   stats,
   expiresLabel,
-  onEmail,
   onQr,
   onEdit,
   onRevoke,
   onDone,
-  onPrint,
   onRegenerate,
 }: {
   student: Student;
@@ -22,12 +20,12 @@ export function PortalCreatedSuccess({
   stats: ReturnType<typeof documentStats>;
   expiresLabel: string;
   onCopyAudit?: () => void;
-  onEmail: () => void;
+  onEmail?: () => void;
   onQr: () => void;
   onEdit: () => void;
   onRevoke: () => void;
   onDone: () => void;
-  onPrint: () => void;
+  onPrint?: () => void;
   onRegenerate: () => void;
 }) {
   const status = portalEffectiveStatus(portal);
@@ -73,20 +71,11 @@ export function PortalCreatedSuccess({
         </div>
       </dl>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={onEmail}>
-          <Mail className="size-4" /> Send email
-        </Button>
         <Button size="sm" variant="outline" onClick={onQr}>
           <QrCode className="size-4" /> Generate QR
         </Button>
-        <Button size="sm" variant="outline" onClick={onPrint}>
-          <FileText className="size-4" /> Instructions
-        </Button>
         <Button size="sm" variant="outline" onClick={onEdit}>
           Edit access
-        </Button>
-        <Button size="sm" variant="outline" onClick={onRegenerate}>
-          <RotateCcw className="size-4" /> Regenerate
         </Button>
         <Button size="sm" variant="destructive" onClick={onRevoke}>
           Revoke
