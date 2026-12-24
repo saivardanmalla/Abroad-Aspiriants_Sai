@@ -50,7 +50,7 @@ export function useScopedIds() {
         notifications,
       };
     }
-    const mine = students.filter((s) => s.employeeId === user.id);
+    const mine = students.filter((s) => !s.employeeId || s.employeeId === user.id);
     const ids = new Set(mine.map((s) => s.id));
     return {
       students: mine,
