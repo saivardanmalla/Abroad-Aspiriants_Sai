@@ -78,7 +78,9 @@ export function createApp(): Express {
   app.use(express.json({ limit: "2mb" }));
   app.use(apiLimiter);
 
+  app.use("/", healthRouter);
   app.use("/api", healthRouter);
+  app.use("/api/v1", healthRouter);
   app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/employees", employeesRouter);
   app.use("/api/v1/students", studentsRouter);
