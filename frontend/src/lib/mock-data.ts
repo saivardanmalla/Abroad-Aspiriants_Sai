@@ -1893,24 +1893,45 @@ export function createSeed(now = Date.now()) {
   };
 
   return {
-    employees: employees.filter((e) => e.id === "EMP-001"),
-    students: [],
+    employees,
+    students,
     universities,
-    applications: [],
-    payments: [],
-    paymentTransactions: [],
-    leads: [],
-    documents: [],
-    documentVersions: [],
-    documentActivities: [],
-    portals: [],
-    portalAccessLogs: [],
-    workItems: [],
-    auditEvents: [],
-    notifications: [],
+    applications,
+    payments,
+    paymentTransactions,
+    leads,
+    documents,
+    documentVersions,
+    documentActivities,
+    portals,
+    portalAccessLogs,
+    workItems,
+    auditEvents,
+    notifications,
     settings,
     intakes: [...INITIAL_INTAKES],
     b2bConsultancies: [...INITIAL_B2B_CONSULTANCIES],
+  };
+}
+
+export function createEmptySeed(now = Date.now()) {
+  const full = createSeed(now);
+  return {
+    ...full,
+    employees: full.employees.filter((e) => e.id === "EMP-001"),
+    students: [] as typeof full.students,
+    applications: [] as typeof full.applications,
+    payments: [] as typeof full.payments,
+    paymentTransactions: [] as typeof full.paymentTransactions,
+    leads: [] as typeof full.leads,
+    documents: [] as typeof full.documents,
+    documentVersions: [] as typeof full.documentVersions,
+    documentActivities: [] as typeof full.documentActivities,
+    portals: [] as typeof full.portals,
+    portalAccessLogs: [] as typeof full.portalAccessLogs,
+    workItems: [] as typeof full.workItems,
+    auditEvents: [] as typeof full.auditEvents,
+    notifications: [] as typeof full.notifications,
   };
 }
 

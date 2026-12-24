@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { createSeed } from "@/lib/mock-data";
+import { createEmptySeed as createSeed } from "@/lib/mock-data";
 import { copyFileData, removeFileData, setFileData } from "@/lib/file-cache";
 import { removeVaultFile } from "@/lib/file-vault";
 import {
