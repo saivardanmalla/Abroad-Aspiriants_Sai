@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiRequest, ApiError } from "@/lib/api-client";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -47,6 +47,66 @@ export function EmployeesPage() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    void apiRequest<
+      Array<{
+        id: string;
+        email?: string;
+        full_name?: string;
+        name?: string;
+        phone?: string | null;
+        department?: string | null;
+        designation?: string | null;
+        role?: string;
+        roles?: string[];
+        is_active?: boolean;
+        permissions?: string[];
+        created_at?: string;
+        updated_at?: string;
+      }>
+    >("/employees")
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        const mapped: User[] = rows.map((row) => {
+          const isAdmin =
+            row.role === "admin" ||
+            row.role === "super_admin" ||
+            (Array.isArray(row.roles) &&
+              (row.roles.includes("admin") || row.roles.includes("super_admin")));
+          const perms = Array.isArray(row.permissions) ? row.permissions : [];
+          return {
+            id: row.id,
+            name: row.full_name || row.name || row.email || "Employee",
+            email: (row.email || "").toLowerCase(),
+            phone: row.phone || "",
+            role: isAdmin ? "admin" : "employee",
+            title: row.designation || (isAdmin ? "Administrator" : "Counselor"),
+            department: row.department || "Operations",
+            status: row.is_active === false ? "Inactive" : "Active",
+            lastActive: row.updated_at || new Date().toISOString(),
+            joinedAt: row.created_at || new Date().toISOString(),
+            avatarHue: 210,
+            canViewPayments:
+              isAdmin || perms.includes("payments.read") || perms.includes("payments:read"),
+          };
+        });
+        useAppStore.setState((prev) => {
+          const byEmail = new Map(prev.employees.map((e) => [e.email.toLowerCase(), e]));
+          for (const emp of mapped) {
+            if (!emp.email) continue;
+            const existing = byEmail.get(emp.email);
+            byEmail.set(emp.email, existing ? { ...existing, ...emp } : emp);
+          }
+          return { employees: [...byEmail.values()] };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const staff = employees.filter((e) => e.role === "employee");
   const stats = {
