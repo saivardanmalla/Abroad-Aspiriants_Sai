@@ -171,6 +171,117 @@ export function StudentUploadPortal({ token }: { token: string }) {
     downloadUrl: string;
   } | null>(null);
   const [viewerFailed, setViewerFailed] = useState(false);
+  const [viewerLoading, setViewerLoading] = useState(false);
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const [viewerBlobUrl, setViewerBlobUrl] = useState<string | null>(null);
+  const [viewerMimeType, setViewerMimeType] = useState<string>("");
+  const [downloadingDoc, setDownloadingDoc] = useState(false);
+
+  useEffect(() => {
+    if (!viewingDoc) {
+      setViewerBlobUrl(null);
+      setViewerMimeType("");
+      setViewerError(null);
+      setViewerLoading(false);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    setViewerLoading(true);
+    setViewerError(null);
+    setViewerFailed(false);
+    setViewerBlobUrl(null);
+
+    void fetch(viewingDoc.url, { credentials: "omit" })
+      .then(async (res) => {
+        if (!res.ok) {
+          let detail = "";
+          try {
+            const data = (await res.json()) as { detail?: string };
+            detail = data.detail || "";
+          } catch {
+            // non-JSON error response
+          }
+          if (res.status === 404 && /endpoint not found/i.test(detail)) {
+            throw new Error(
+              "The backend server does not have the file download endpoint deployed yet. Please redeploy the backend service and try again.",
+            );
+          }
+          throw new Error(detail || `Unable to load document (HTTP ${res.status}).`);
+        }
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.toLowerCase().includes("application/json")) {
+          throw new Error("The server returned an unexpected response instead of the file.");
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        createdUrl = URL.createObjectURL(blob);
+        setViewerMimeType(blob.type || contentType || viewingDoc.doc.mime_type || "");
+        setViewerBlobUrl(createdUrl);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setViewerError(err instanceof Error ? err.message : "Unable to load document file.");
+      })
+      .finally(() => {
+        if (!cancelled) setViewerLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [viewingDoc]);
+
+  const handleDownloadViewedDoc = async () => {
+    if (!viewingDoc || downloadingDoc) return;
+    const fileName = viewingDoc.doc.file_name || viewingDoc.name || "document";
+    if (viewerBlobUrl) {
+      const a = document.createElement("a");
+      a.href = viewerBlobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    setDownloadingDoc(true);
+    try {
+      const res = await fetch(viewingDoc.downloadUrl, { credentials: "omit" });
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const data = (await res.json()) as { detail?: string };
+          detail = data.detail || "";
+        } catch {
+          // ignore
+        }
+        if (res.status === 404 && /endpoint not found/i.test(detail)) {
+          throw new Error(
+            "File download endpoint is not deployed on the backend yet. Please redeploy the backend service.",
+          );
+        }
+        throw new Error(detail || `Download failed (HTTP ${res.status}).`);
+      }
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.toLowerCase().includes("application/json")) {
+        throw new Error("The server returned an error instead of a downloadable file.");
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to download document.");
+    } finally {
+      setDownloadingDoc(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -583,18 +694,29 @@ export function StudentUploadPortal({ token }: { token: string }) {
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <Button asChild size="sm" variant="outline" className="h-8 text-xs">
-                    <a href={viewingDoc.downloadUrl} download>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={downloadingDoc || (!viewerBlobUrl && Boolean(viewerError))}
+                    onClick={() => void handleDownloadViewedDoc()}
+                  >
+                    {downloadingDoc ? (
+                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                    ) : (
                       <Download className="mr-1.5 size-3.5" />
-                      Download
-                    </a>
+                    )}
+                    Download
                   </Button>
-                  <Button asChild size="sm" variant="outline" className="hidden h-8 text-xs sm:inline-flex">
-                    <a href={viewingDoc.url} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink className="mr-1.5 size-3.5" />
-                      Open
-                    </a>
-                  </Button>
+                  {viewerBlobUrl && (
+                    <Button asChild size="sm" variant="outline" className="hidden h-8 text-xs sm:inline-flex">
+                      <a href={viewerBlobUrl} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="mr-1.5 size-3.5" />
+                        Open
+                      </a>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -609,31 +731,45 @@ export function StudentUploadPortal({ token }: { token: string }) {
               </div>
 
               <div className="mx-auto mt-4 flex w-full max-w-4xl flex-1 items-center justify-center overflow-hidden rounded-lg border bg-card">
-                {viewerFailed ? (
+                {viewerLoading ? (
+                  <div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-muted-foreground">
+                    <Loader2 className="size-5 animate-spin text-primary" />
+                    <span>Loading document…</span>
+                  </div>
+                ) : viewerError ? (
+                  <div className="max-w-md p-6 text-center">
+                    <p className="text-sm font-medium text-destructive">Unable to open document</p>
+                    <p className="mt-1.5 text-xs text-muted-foreground">{viewerError}</p>
+                  </div>
+                ) : viewerFailed || !viewerBlobUrl ? (
                   <div className="p-6 text-center">
                     <p className="text-sm font-medium">Preview unavailable in this browser.</p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       You can still download the document securely below.
                     </p>
-                    <Button asChild size="sm" className="mt-4">
-                      <a href={viewingDoc.downloadUrl} download>
-                        <Download className="mr-1.5 size-3.5" />
-                        Download document
-                      </a>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="mt-4"
+                      disabled={downloadingDoc}
+                      onClick={() => void handleDownloadViewedDoc()}
+                    >
+                      <Download className="mr-1.5 size-3.5" />
+                      Download document
                     </Button>
                   </div>
-                ) : (viewingDoc.doc.mime_type || "").startsWith("image/") ||
+                ) : (viewerMimeType || viewingDoc.doc.mime_type || "").startsWith("image/") ||
                   /\.(jpe?g|png)$/i.test(viewingDoc.doc.file_name || "") ? (
                   <img
-                    src={viewingDoc.url}
+                    src={viewerBlobUrl}
                     alt={viewingDoc.name}
                     className="max-h-full max-w-full object-contain p-2"
                     onError={() => setViewerFailed(true)}
                   />
-                ) : (viewingDoc.doc.mime_type || "").includes("pdf") ||
+                ) : (viewerMimeType || viewingDoc.doc.mime_type || "").includes("pdf") ||
                   /\.pdf$/i.test(viewingDoc.doc.file_name || "") ? (
                   <iframe
-                    src={viewingDoc.url}
+                    src={viewerBlobUrl}
                     title={viewingDoc.name}
                     className="h-full w-full"
                     onError={() => setViewerFailed(true)}
@@ -643,11 +779,15 @@ export function StudentUploadPortal({ token }: { token: string }) {
                     <p className="text-sm font-medium">
                       Inline preview is not supported for this file type.
                     </p>
-                    <Button asChild size="sm" className="mt-4">
-                      <a href={viewingDoc.downloadUrl} download>
-                        <Download className="mr-1.5 size-3.5" />
-                        Download document
-                      </a>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="mt-4"
+                      disabled={downloadingDoc}
+                      onClick={() => void handleDownloadViewedDoc()}
+                    >
+                      <Download className="mr-1.5 size-3.5" />
+                      Download document
                     </Button>
                   </div>
                 )}
