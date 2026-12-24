@@ -47,6 +47,7 @@ export function EmployeesPage() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [error, setError] = useState("");
+  const [permsByEmployeeId, setPermsByEmployeeId] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +70,7 @@ export function EmployeesPage() {
     >("/employees")
       .then((rows) => {
         if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        const permMap: Record<string, string[]> = {};
         const mapped: User[] = rows.map((row) => {
           const isAdmin =
             row.role === "admin" ||
@@ -76,6 +78,7 @@ export function EmployeesPage() {
             (Array.isArray(row.roles) &&
               (row.roles.includes("admin") || row.roles.includes("super_admin")));
           const perms = Array.isArray(row.permissions) ? row.permissions : [];
+          permMap[row.id] = perms;
           return {
             id: row.id,
             name: row.full_name || row.name || row.email || "Employee",
@@ -92,6 +95,7 @@ export function EmployeesPage() {
               isAdmin || perms.includes("payments.read") || perms.includes("payments:read"),
           };
         });
+        setPermsByEmployeeId(permMap);
         useAppStore.setState((prev) => {
           const byEmail = new Map(prev.employees.map((e) => [e.email.toLowerCase(), e]));
           for (const emp of mapped) {
@@ -317,23 +321,37 @@ export function EmployeesPage() {
                     updateEmployee(employee.id, { canViewPayments: allowed });
                     void (async () => {
                       try {
-                        const basePerms = [
+                        const existingPerms = permsByEmployeeId[employee.id];
+                        const defaultBasePerms = [
                           "dashboard.view",
                           "students.read",
                           "students.create",
                           "students.update",
+                          "applications.read",
+                          "applications.create",
+                          "applications.update",
                           "documents.read",
                           "documents.upload",
-                          "leads.read",
-                          "applications.read",
+                          "documents.verify",
+                          "documents.reject",
                           "universities.read",
+                          "eligibility.evaluate",
+                          "leads.read",
+                          "leads.create",
+                          "leads.update",
+                          "upload_tokens.manage",
                         ];
+                        const basePerms = (
+                          existingPerms && existingPerms.length > 0
+                            ? existingPerms
+                            : defaultBasePerms
+                        ).filter((code) => code !== "payments.read" && code !== "payments:read");
+                        const nextPerms = allowed ? [...basePerms, "payments.read"] : basePerms;
                         await apiRequest(`/employees/${encodeURIComponent(employee.id)}/permissions`, {
                           method: "PUT",
-                          body: JSON.stringify({
-                            permissions: allowed ? [...basePerms, "payments.read"] : basePerms,
-                          }),
+                          body: JSON.stringify({ permissions: nextPerms }),
                         });
+                        setPermsByEmployeeId((prev) => ({ ...prev, [employee.id]: nextPerms }));
                         toast.success(
                           allowed
                             ? `${employee.name} can now open Payments`

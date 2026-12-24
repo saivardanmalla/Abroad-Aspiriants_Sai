@@ -194,9 +194,7 @@ export async function initializeAuthSession(): Promise<void> {
               "leads.create",
               "leads.update",
               "upload_tokens.manage",
-              ...(existing.canViewPayments === true
-                ? ["payments.read", "payments.create", "payments.update"]
-                : []),
+              ...(existing.canViewPayments === true ? ["payments.read"] : []),
             ];
       setSessionState({
         initialized: true,
@@ -290,9 +288,7 @@ export async function signInWithBackend(input: {
                   "leads.create",
                   "leads.update",
                   "upload_tokens.manage",
-                  ...(u.canViewPayments === true
-                    ? ["payments.read", "payments.create", "payments.update"]
-                    : []),
+                  ...(u.canViewPayments === true ? ["payments.read"] : []),
                 ],
           error: null,
         });
@@ -336,7 +332,6 @@ export function hasPermission(
 ): boolean {
   if (!user) return false;
   if (user.role === "admin" || permissions.includes("*")) return true;
-  if (permission === "payments.read" && user.canViewPayments === true) return true;
   return permissions.includes(permission);
 }
 

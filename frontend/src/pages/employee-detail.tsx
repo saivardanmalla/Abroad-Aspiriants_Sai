@@ -168,17 +168,34 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                     updateEmployee(employee.id, { canViewPayments: v });
                     void (async () => {
                       try {
-                        const basePerms = [
+                        const list = await apiRequest<Array<{ id: string; permissions?: string[] }>>(
+                          "/employees",
+                        );
+                        const serverEmp = list.find((item) => item.id === employee.id);
+                        const defaultBasePerms = [
                           "dashboard.view",
                           "students.read",
                           "students.create",
                           "students.update",
+                          "applications.read",
+                          "applications.create",
+                          "applications.update",
                           "documents.read",
                           "documents.upload",
-                          "leads.read",
-                          "applications.read",
+                          "documents.verify",
+                          "documents.reject",
                           "universities.read",
+                          "eligibility.evaluate",
+                          "leads.read",
+                          "leads.create",
+                          "leads.update",
+                          "upload_tokens.manage",
                         ];
+                        const basePerms = (
+                          serverEmp?.permissions && serverEmp.permissions.length > 0
+                            ? serverEmp.permissions
+                            : defaultBasePerms
+                        ).filter((code) => code !== "payments.read" && code !== "payments:read");
                         await apiRequest(`/employees/${encodeURIComponent(employee.id)}/permissions`, {
                           method: "PUT",
                           body: JSON.stringify({
