@@ -328,18 +328,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
                           {matched ? `✓ ${matched.status || "Submitted"}` : "! Pending"}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {previewUrls[item.name] && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-8 text-xs"
-                            onClick={() => window.open(previewUrls[item.name], "_blank", "noopener,noreferrer")}
-                          >
-                            Preview
-                          </Button>
-                        )}
+                      <div className="flex w-full flex-wrap items-center justify-between gap-2">
                         <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
                           <Upload className="size-3.5" />
                           {uploadingItemName === item.name
@@ -359,6 +348,17 @@ export function StudentUploadPortal({ token }: { token: string }) {
                             }}
                           />
                         </label>
+                        {previewUrls[item.name] && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="ml-auto h-8 text-xs"
+                            onClick={() => window.open(previewUrls[item.name], "_blank", "noopener,noreferrer")}
+                          >
+                            Preview
+                          </Button>
+                        )}
                       </div>
                     </Card>
                   );
