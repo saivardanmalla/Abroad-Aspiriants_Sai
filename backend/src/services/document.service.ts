@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { DOCUMENT_CATEGORIES } from "@abroad-aspirants/shared";
+import { env } from "../config/env.js";
 import { COLLECTIONS, getCollection, stripId, stripIds } from "../repositories/db.js";
 import type { PortalTokenContext, Principal } from "../types/auth.js";
 import {
@@ -128,11 +129,26 @@ export async function revokePortalUploadToken(
 }
 
 export async function getPortalContext(pt: PortalTokenContext) {
-  const [studentsCol, docsCol] = await Promise.all([
+  const [studentsCol, docsCol, versionsCol] = await Promise.all([
     getCollection<{ id: string; first_name: string; last_name: string; intake: string }>(
       COLLECTIONS.students,
     ),
-    getCollection(COLLECTIONS.documents),
+    getCollection<{
+      id: string;
+      title: string;
+      document_type: string;
+      category: string;
+      status: string;
+      current_version: number;
+      updated_at: Date | string;
+    }>(COLLECTIONS.documents),
+    getCollection<{
+      document_id: string;
+      version_number: number;
+      file_name: string;
+      mime_type: string;
+      size_bytes: number;
+    }>(COLLECTIONS.documentVersions),
   ]);
 
   const student = await studentsCol.findOne(
@@ -160,15 +176,63 @@ export async function getPortalContext(pt: PortalTokenContext) {
     .sort({ created_at: -1 })
     .toArray();
 
+  const versionMap = new Map<
+    string,
+    { file_name: string; mime_type: string; size_bytes: number }
+  >();
+  if (docs.length > 0) {
+    const docIds = docs.map((d) => d.id);
+    const versions = await versionsCol
+      .find(
+        { document_id: { $in: docIds }, organization_id: pt.organizationId },
+        {
+          projection: {
+            _id: 0,
+            document_id: 1,
+            version_number: 1,
+            file_name: 1,
+            mime_type: 1,
+            size_bytes: 1,
+          },
+        },
+      )
+      .toArray();
+    const versionByKey = new Map<
+      string,
+      { file_name: string; mime_type: string; size_bytes: number }
+    >();
+    for (const v of versions) {
+      versionByKey.set(`${v.document_id}:${v.version_number}`, {
+        file_name: v.file_name,
+        mime_type: v.mime_type,
+        size_bytes: v.size_bytes,
+      });
+    }
+    for (const d of docs) {
+      const match = versionByKey.get(`${d.id}:${d.current_version}`);
+      if (match) versionMap.set(d.id, match);
+    }
+  }
+
   return {
     student: {
       first_name: student.first_name,
+      last_name: student.last_name,
       intake: student.intake,
     },
     allowed_categories: pt.allowedCategories,
     scopes: pt.scopes,
+    expires_at: pt.expiresAt ?? null,
     remaining_uploads: Math.max(0, pt.maxUploads - pt.uploadsCount),
-    documents: stripIds(docs),
+    documents: docs.map((d) => {
+      const ver = versionMap.get(d.id);
+      return {
+        ...d,
+        file_name: ver?.file_name ?? null,
+        mime_type: ver?.mime_type ?? null,
+        size_bytes: ver?.size_bytes ?? null,
+      };
+    }),
   };
 }
 
@@ -203,18 +267,29 @@ export async function uploadDocumentViaPortal(
     buffer: input.buffer,
   });
 
-  const docId = crypto.randomUUID();
-  const versionId = crypto.randomUUID();
-  const randomVaultName = `${crypto.randomUUID()}${safeExt}`;
-  const objectKey = `${pt.organizationId}/${pt.studentId}/${docId}/${randomVaultName}`;
-
-  await writeVaultObject(objectKey, input.buffer);
-
   const [tokensCol, docsCol, versionsCol] = await Promise.all([
     getCollection(COLLECTIONS.documentUploadTokens),
-    getCollection(COLLECTIONS.documents),
+    getCollection<{ id: string; current_version: number }>(COLLECTIONS.documents),
     getCollection(COLLECTIONS.documentVersions),
   ]);
+
+  const safeTitle = input.title.trim() || input.documentType.trim() || "Uploaded Document";
+  const existingDoc = await docsCol.findOne(
+    {
+      organization_id: pt.organizationId,
+      student_id: pt.studentId,
+      is_archived: false,
+      title: safeTitle,
+    },
+    { projection: { _id: 0, id: 1, current_version: 1 } },
+  );
+
+  const docId = existingDoc?.id ?? crypto.randomUUID();
+  const versionNumber = existingDoc ? Number(existingDoc.current_version || 1) + 1 : 1;
+  const versionId = crypto.randomUUID();
+  const safeFileName = path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const randomVaultName = `${crypto.randomUUID()}${safeExt}`;
+  const objectKey = `${pt.organizationId}/${pt.studentId}/${docId}/${randomVaultName}`;
 
   const now = new Date();
   // Atomic check-and-increment on uploads_count so concurrent uploads cannot exceed max_uploads
@@ -234,45 +309,86 @@ export async function uploadDocumentViaPortal(
     throw new ForbiddenError("Upload limit reached or token revoked");
   }
 
-  await docsCol.insertOne({
-    id: docId,
-    organization_id: pt.organizationId,
-    student_id: pt.studentId,
-    request_id: null,
-    document_type: input.documentType,
-    category: input.category,
-    title: input.title,
-    status: "Uploaded",
-    current_version: 1,
-    scan_status: "Clean",
-    quarantine_status: "Clean",
-    ocr_status: "Pending",
-    extracted_data: {},
-    is_archived: false,
-    created_at: now,
-    updated_at: now,
-  });
+  try {
+    await writeVaultObject(objectKey, input.buffer);
+  } catch (err) {
+    await tokensCol.updateOne({ id: pt.id }, { $inc: { uploads_count: -1 } }).catch(() => undefined);
+    throw err;
+  }
 
-  await versionsCol.insertOne({
-    id: versionId,
-    organization_id: pt.organizationId,
-    document_id: docId,
-    version_number: 1,
-    object_key: objectKey,
-    file_name: path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, "_"),
-    mime_type: normalizedMime,
-    size_bytes: input.buffer.length,
-    sha256_checksum: sha256,
-    storage_provider: "local",
-    uploaded_by_id: null,
-    created_at: now,
-    updated_at: now,
-  });
+  const storageProvider = env.STORAGE_PROVIDER === "mongodb" ? "mongodb_gridfs" : "local";
+
+  if (existingDoc) {
+    await versionsCol.insertOne({
+      id: versionId,
+      organization_id: pt.organizationId,
+      document_id: docId,
+      version_number: versionNumber,
+      object_key: objectKey,
+      file_name: safeFileName,
+      mime_type: normalizedMime,
+      size_bytes: input.buffer.length,
+      sha256_checksum: sha256,
+      storage_provider: storageProvider,
+      uploaded_by_id: null,
+      created_at: now,
+      updated_at: now,
+    });
+    await docsCol.updateOne(
+      { id: docId, organization_id: pt.organizationId },
+      {
+        $set: {
+          status: "Uploaded",
+          current_version: versionNumber,
+          scan_status: "Clean",
+          quarantine_status: "Clean",
+          category: input.category,
+          document_type: input.documentType,
+          updated_at: now,
+        },
+      },
+    );
+  } else {
+    await docsCol.insertOne({
+      id: docId,
+      organization_id: pt.organizationId,
+      student_id: pt.studentId,
+      request_id: null,
+      document_type: input.documentType,
+      category: input.category,
+      title: safeTitle,
+      status: "Uploaded",
+      current_version: 1,
+      scan_status: "Clean",
+      quarantine_status: "Clean",
+      ocr_status: "Pending",
+      extracted_data: {},
+      is_archived: false,
+      created_at: now,
+      updated_at: now,
+    } as { id: string; current_version: number });
+
+    await versionsCol.insertOne({
+      id: versionId,
+      organization_id: pt.organizationId,
+      document_id: docId,
+      version_number: 1,
+      object_key: objectKey,
+      file_name: safeFileName,
+      mime_type: normalizedMime,
+      size_bytes: input.buffer.length,
+      sha256_checksum: sha256,
+      storage_provider: storageProvider,
+      uploaded_by_id: null,
+      created_at: now,
+      updated_at: now,
+    });
+  }
 
   await recordAuditEvent({
     organizationId: pt.organizationId,
     actorRole: "student_portal",
-    action: "document.uploaded_via_portal",
+    action: existingDoc ? "document.replaced_via_portal" : "document.uploaded_via_portal",
     resourceType: "document",
     resourceId: docId,
     requestId: meta.requestId,
@@ -281,6 +397,7 @@ export async function uploadDocumentViaPortal(
     metadata: {
       student_id: pt.studentId,
       category: input.category,
+      version_number: versionNumber,
       sha256,
     },
   });
@@ -290,6 +407,73 @@ export async function uploadDocumentViaPortal(
     category: input.category,
     status: "Uploaded",
     sha256,
+    file_name: safeFileName,
+    mime_type: normalizedMime,
+    size_bytes: input.buffer.length,
+    current_version: versionNumber,
+    updated_at: now.toISOString(),
+  };
+}
+
+export async function readPortalDocumentFile(pt: PortalTokenContext, documentId: string) {
+  if (!pt.scopes.includes("documents:read")) {
+    throw new ForbiddenError("Upload token lacks document read permission");
+  }
+
+  const [docsCol, versionsCol] = await Promise.all([
+    getCollection<{
+      id: string;
+      student_id: string;
+      organization_id: string;
+      current_version: number;
+      quarantine_status: string;
+    }>(COLLECTIONS.documents),
+    getCollection<{
+      object_key: string;
+      file_name: string;
+      mime_type: string;
+      version_number: number;
+    }>(COLLECTIONS.documentVersions),
+  ]);
+
+  const doc = await docsCol.findOne(
+    {
+      id: documentId,
+      student_id: pt.studentId,
+      organization_id: pt.organizationId,
+      is_archived: false,
+    },
+    {
+      projection: {
+        _id: 0,
+        id: 1,
+        student_id: 1,
+        organization_id: 1,
+        current_version: 1,
+        quarantine_status: 1,
+      },
+    },
+  );
+  if (!doc) throw new NotFoundError("Document file not found");
+  if (doc.quarantine_status !== "Clean") {
+    throw new ForbiddenError("Document is quarantined");
+  }
+
+  const version = await versionsCol.findOne(
+    {
+      document_id: doc.id,
+      organization_id: pt.organizationId,
+      version_number: doc.current_version,
+    },
+    { projection: { _id: 0, object_key: 1, file_name: 1, mime_type: 1, version_number: 1 } },
+  );
+  if (!version) throw new NotFoundError("Document file not found");
+
+  const bytes = await readVaultObject(version.object_key);
+  return {
+    bytes,
+    fileName: version.file_name,
+    mimeType: version.mime_type,
   };
 }
 

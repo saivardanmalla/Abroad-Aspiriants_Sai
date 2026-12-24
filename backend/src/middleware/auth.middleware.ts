@@ -462,6 +462,7 @@ export function validateUploadToken() {
         scopes: Array.isArray(rec.scopes) ? rec.scopes : [],
         maxUploads: Number(rec.max_uploads),
         uploadsCount: Number(rec.uploads_count),
+        expiresAt: new Date(rec.expires_at).toISOString(),
       };
       next();
     } catch (err) {

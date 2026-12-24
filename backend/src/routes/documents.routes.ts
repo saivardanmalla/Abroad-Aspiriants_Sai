@@ -15,6 +15,7 @@ import {
   getPortalContext,
   issueSignedDownloadUrl,
   listScopedDocuments,
+  readPortalDocumentFile,
   revokePortalUploadToken,
   uploadDocumentViaPortal,
   verifyOrRejectDocument,
@@ -61,6 +62,30 @@ documentPortalRouter.post(
         reqMeta(req),
       );
       res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+documentPortalRouter.get(
+  "/:token/files/:docId",
+  portalLimiter,
+  validateUploadToken(),
+  async (req, res, next) => {
+    try {
+      const docId = Array.isArray(req.params.docId) ? req.params.docId[0] : req.params.docId;
+      if (!docId) throw new BadRequestError("Missing document ID");
+      const file = await readPortalDocumentFile(req.portalToken!, String(docId));
+      const isDownload = String(req.query.download || "") === "1";
+      res.setHeader("Content-Type", file.mimeType);
+      res.setHeader(
+        "Content-Disposition",
+        `${isDownload ? "attachment" : "inline"}; filename="${file.fileName.replace(/"/g, "")}"`,
+      );
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "private, no-store");
+      res.send(file.bytes);
     } catch (err) {
       next(err);
     }

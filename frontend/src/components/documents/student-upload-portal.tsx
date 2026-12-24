@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Loader2, Upload } from "lucide-react";
+import { Check, Download, Eye, ExternalLink, FileText, Loader2, RefreshCw, Upload, X } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -21,6 +21,113 @@ import { useAppStore } from "@/lib/store";
 import type { StudentDocument } from "@/lib/types";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+
+interface RemotePortalDoc {
+  id: string;
+  title: string;
+  category: string;
+  document_type: string;
+  status: string;
+  current_version?: number;
+  file_name?: string | null;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  updated_at?: string | null;
+}
+
+const API_BASE_FOR_PORTAL =
+  (typeof import.meta !== "undefined" &&
+    (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+  "/api/v1";
+
+function portalFileUrl(token: string, docId: string, download = false): string {
+  const base =
+    typeof window !== "undefined" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/api\/v1$/i.test(API_BASE_FOR_PORTAL)
+      ? "/api/v1"
+      : API_BASE_FOR_PORTAL;
+  const qs = download ? "?download=1" : "";
+  return `${base}/documents/portal/${encodeURIComponent(token)}/files/${encodeURIComponent(docId)}${qs}`;
+}
+
+function uploadFileWithProgress(
+  token: string,
+  item: { name: string; category: string },
+  file: File,
+  onProgress: (pct: number) => void,
+): Promise<{
+  document_id: string;
+  category: string;
+  status: string;
+  file_name?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  current_version?: number;
+  updated_at?: string;
+}> {
+  const base =
+    typeof window !== "undefined" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/api\/v1$/i.test(API_BASE_FOR_PORTAL)
+      ? "/api/v1"
+      : API_BASE_FOR_PORTAL;
+  const qs = new URLSearchParams({
+    file_name: file.name,
+    category: item.category,
+    document_type: item.name,
+    title: item.name,
+  });
+  const url = `${base}/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`;
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.setRequestHeader("Content-Type", file.type || "application/pdf");
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onProgress(Math.round((evt.loaded / evt.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error("Invalid server response after upload."));
+        }
+        return;
+      }
+      let message = "Upload failed";
+      try {
+        const body = JSON.parse(xhr.responseText) as { detail?: string; message?: string };
+        message = body.detail || body.message || message;
+      } catch {
+        // ignore JSON parse errors
+      }
+      reject(new Error(message));
+    };
+    xhr.onerror = () => reject(new Error("Network error while uploading document."));
+    xhr.ontimeout = () => reject(new Error("Upload timed out. Please try again."));
+    xhr.send(file);
+  });
+}
+
+function remoteStatusBadgeStyle(status: string): string {
+  switch (status.toLowerCase()) {
+    case "verified":
+      return "bg-emerald-500/15 text-emerald-700";
+    case "uploaded":
+      return "bg-sky-500/15 text-sky-700";
+    case "under review":
+      return "bg-amber-500/15 text-amber-700";
+    case "rejected":
+    case "resubmission":
+      return "bg-destructive/15 text-destructive";
+    case "expired":
+      return "bg-orange-500/15 text-orange-700";
+    default:
+      return "bg-secondary text-muted-foreground";
+  }
+}
 
 export function StudentUploadPortal({ token }: { token: string }) {
   const hydrated = useAppStore((s) => s.hydrated);
@@ -50,62 +157,46 @@ export function StudentUploadPortal({ token }: { token: string }) {
         intake: string;
         expiresAt: string;
         allowedCategories: string[];
-        documents: Array<{
-          id: string;
-          title: string;
-          category: string;
-          document_type: string;
-          status: string;
-        }>;
+        scopes: string[];
+        documents: RemotePortalDoc[];
       }
   >({ status: "loading" });
-  const [remoteFile, setRemoteFile] = useState<File | null>(null);
-  const [remoteCategory, setRemoteCategory] = useState("Identity");
-  const [remoteTitle, setRemoteTitle] = useState("Passport");
   const [uploadingItems, setUploadingItems] = useState<Record<string, boolean>>({});
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
-  const previewUrlsRef = useRef<Record<string, string>>({});
-  previewUrlsRef.current = previewUrls;
-
-  useEffect(() => {
-    return () => {
-      for (const url of Object.values(previewUrlsRef.current)) {
-        URL.revokeObjectURL(url);
-      }
-    };
-  }, []);
+  const [uploadProgress, setUploadProgress] = useState<Record<string, number>>({});
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
+  const [viewingDoc, setViewingDoc] = useState<{
+    name: string;
+    doc: RemotePortalDoc;
+    url: string;
+    downloadUrl: string;
+  } | null>(null);
+  const [viewerFailed, setViewerFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setRemoteState({ status: "loading" });
     void apiRequest<{
-      student: { first_name: string; last_name: string; intake: string };
-      documents: Array<{
-        id: string;
-        title: string;
-        category: string;
-        document_type: string;
-        status: string;
-      }>;
+      student: { first_name: string; last_name?: string; intake: string };
+      documents: RemotePortalDoc[];
       allowed_categories: string[];
-      expires_at: string;
+      scopes?: string[];
+      expires_at: string | null;
     }>(`/documents/portal/${encodeURIComponent(token)}`, { method: "GET" }, false)
       .then((data) => {
         if (cancelled) return;
         setRemoteState({
           status: "ready",
-          studentName: [data.student.first_name, data.student.last_name]
-            .filter((part) => typeof part === "string" && part.trim().length > 0 && part !== "undefined")
-            .join(" ")
-            .trim() || "Student",
+          studentName:
+            [data.student.first_name, data.student.last_name]
+              .filter((part) => typeof part === "string" && part.trim().length > 0 && part !== "undefined")
+              .join(" ")
+              .trim() || "Student",
           intake: data.student.intake || "",
           expiresAt: data.expires_at || "",
           allowedCategories: data.allowed_categories ?? [],
+          scopes: data.scopes ?? ["documents:read", "documents:upload"],
           documents: data.documents ?? [],
         });
-        if (data.allowed_categories?.length) {
-          setRemoteCategory(data.allowed_categories[0]!);
-        }
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -155,252 +246,416 @@ export function StudentUploadPortal({ token }: { token: string }) {
       );
     }
     if (remoteState.status === "ready") {
-      async function handleRemoteUpload() {
-        if (!remoteFile) return;
-        const uploadKey = remoteTitle || remoteFile.name;
-        setUploadingItems((prev) => ({ ...prev, [uploadKey]: true }));
+      const canUpload = remoteState.scopes.includes("documents:upload");
+      const canRead = remoteState.scopes.includes("documents:read");
+      const allowedCats = new Set(remoteState.allowedCategories);
+
+      const matchDoc = (itemName: string): RemotePortalDoc | undefined =>
+        remoteState.documents.find(
+          (d) =>
+            (d.title || "").trim().toLowerCase() === itemName.trim().toLowerCase() ||
+            (d.document_type || "").trim().toLowerCase() === itemName.trim().toLowerCase(),
+        );
+
+      const requiredItems = MASTER_DOCUMENT_CHECKLIST.filter((i) => i.required);
+      const optionalItems = MASTER_DOCUMENT_CHECKLIST.filter((i) => !i.required);
+      const requiredUploadedCount = requiredItems.filter((i) => Boolean(matchDoc(i.name))).length;
+      const requiredTotal = requiredItems.length;
+      const pct = requiredTotal ? Math.round((requiredUploadedCount / requiredTotal) * 100) : 0;
+
+      const verifiedCount = remoteState.documents.filter(
+        (d) => d.status.toLowerCase() === "verified",
+      ).length;
+      const underReviewCount = remoteState.documents.filter(
+        (d) => d.status.toLowerCase() === "under review",
+      ).length;
+      const rejectedCount = remoteState.documents.filter(
+        (d) => d.status.toLowerCase() === "rejected" || d.status.toLowerCase() === "resubmission",
+      ).length;
+
+      async function uploadChecklistItem(item: { name: string; category: string }, file: File) {
+        setUploadingItems((prev) => ({ ...prev, [item.name]: true }));
+        setUploadProgress((prev) => ({ ...prev, [item.name]: 0 }));
+        setUploadErrors((prev) => {
+          const next = { ...prev };
+          delete next[item.name];
+          return next;
+        });
         try {
-          const qs = new URLSearchParams({
-            file_name: remoteFile.name,
-            category: remoteCategory,
-            document_type: remoteTitle || remoteCategory,
-            title: remoteTitle || remoteFile.name,
+          const uploaded = await uploadFileWithProgress(token, item, file, (percent) => {
+            setUploadProgress((prev) => ({ ...prev, [item.name]: percent }));
           });
-          const uploaded = await apiRequest<{
-            document_id: string;
-            file_name: string;
-          }>(
-            `/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": remoteFile.type || "application/pdf" },
-              body: remoteFile,
-            },
-            false,
-          );
-          toast.success(`${uploaded.file_name} uploaded securely`);
-          setRemoteFile(null);
-          setRemoteState((prev) =>
-            prev.status === "ready"
-              ? {
-                  ...prev,
-                  documents: [
-                    {
-                      id: uploaded.document_id,
-                      title: remoteTitle || remoteFile.name,
-                      category: remoteCategory,
-                      document_type: remoteTitle || remoteCategory,
-                      status: "Uploaded",
-                    },
-                    ...prev.documents,
-                  ],
-                }
-              : prev,
-          );
+          toast.success(`${item.name} uploaded successfully`);
+          setRemoteState((prev) => {
+            if (prev.status !== "ready") return prev;
+            const updatedDoc: RemotePortalDoc = {
+              id: uploaded.document_id,
+              title: item.name,
+              category: item.category,
+              document_type: item.name,
+              status: uploaded.status || "Uploaded",
+              current_version: uploaded.current_version ?? 1,
+              file_name: uploaded.file_name ?? file.name,
+              mime_type: uploaded.mime_type ?? (file.type || "application/pdf"),
+              size_bytes: uploaded.size_bytes ?? file.size,
+              updated_at: uploaded.updated_at ?? new Date().toISOString(),
+            };
+            const others = prev.documents.filter(
+              (d) =>
+                d.id !== uploaded.document_id &&
+                (d.title || "").trim().toLowerCase() !== item.name.trim().toLowerCase(),
+            );
+            return { ...prev, documents: [updatedDoc, ...others] };
+          });
         } catch (err: unknown) {
-          const msg = err instanceof ApiError ? err.detail : "Network error while uploading document";
-          toast.error(msg);
+          const msg =
+            err instanceof Error ? err.message : "Network error while uploading document.";
+          setUploadErrors((prev) => ({ ...prev, [item.name]: msg }));
+          toast.error(`${item.name}: ${msg}`);
         } finally {
           setUploadingItems((prev) => {
             const next = { ...prev };
-            delete next[uploadKey];
+            delete next[item.name];
+            return next;
+          });
+          setUploadProgress((prev) => {
+            const next = { ...prev };
+            delete next[item.name];
             return next;
           });
         }
       }
 
-          const uploadedCount = MASTER_DOCUMENT_CHECKLIST.filter((item) =>
-            remoteState.documents.some(
-              (d) =>
-                (d.title || "").trim().toLowerCase() === item.name.trim().toLowerCase() ||
-                (d.document_type || "").trim().toLowerCase() === item.name.trim().toLowerCase(),
-            ),
-          ).length;
-          const totalCount = MASTER_DOCUMENT_CHECKLIST.length;
-          const pct = totalCount ? Math.round((uploadedCount / totalCount) * 100) : 0;
+      const groupByCat = (items: typeof MASTER_DOCUMENT_CHECKLIST) => {
+        const groups = new Map<string, typeof MASTER_DOCUMENT_CHECKLIST>();
+        for (const item of items) {
+          const list = groups.get(item.category) ?? [];
+          list.push(item);
+          groups.set(item.category, list);
+        }
+        return [...groups.entries()];
+      };
 
-          async function uploadChecklistItem(item: { name: string; category: string }, file: File) {
-            setUploadingItems((prev) => ({ ...prev, [item.name]: true }));
-            try {
-              const qs = new URLSearchParams({
-                file_name: file.name,
-                category: item.category,
-                document_type: item.name,
-                title: item.name,
-              });
-              const uploaded = await apiRequest<{
-                document_id: string;
-                file_name: string;
-              }>(
-                `/documents/portal/${encodeURIComponent(token)}/upload?${qs.toString()}`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": file.type || "application/pdf" },
-                  body: file,
-                },
-                false,
-              );
-              toast.success(`${item.name} uploaded securely`);
-              const objectUrl = URL.createObjectURL(file);
-              setPreviewUrls((prev) => {
-                if (prev[item.name]) URL.revokeObjectURL(prev[item.name]!);
-                return { ...prev, [item.name]: objectUrl };
-              });
-              setRemoteState((prev) =>
-                prev.status === "ready"
-                  ? {
-                      ...prev,
-                      documents: [
-                        {
-                          id: uploaded.document_id,
-                          title: item.name,
-                          category: item.category,
-                          document_type: item.name,
-                          status: "Uploaded",
-                        },
-                        ...prev.documents,
-                      ],
-                    }
-                  : prev,
-              );
-            } catch (err: unknown) {
-              const msg =
-                err instanceof ApiError ? err.detail : "Network error while uploading document";
-              toast.error(msg);
-            } finally {
-              setUploadingItems((prev) => {
-                const next = { ...prev };
-                delete next[item.name];
-                return next;
-              });
-            }
-          }
+      const renderChecklistRow = (item: (typeof MASTER_DOCUMENT_CHECKLIST)[number]) => {
+        const matched = matchDoc(item.name);
+        const isItemUploading = Boolean(uploadingItems[item.name]);
+        const progressPct = uploadProgress[item.name] ?? 0;
+        const rowError = uploadErrors[item.name];
+        const categoryPermitted = allowedCats.size === 0 || allowedCats.has(item.category);
+        const allowRowUpload = canUpload && categoryPermitted;
+        const statusText = isItemUploading
+          ? "Uploading"
+          : matched
+            ? matched.status || "Uploaded"
+            : "Pending";
+        const fileViewUrl = matched ? portalFileUrl(token, matched.id, false) : "";
+        const fileDownloadUrl = matched ? portalFileUrl(token, matched.id, true) : "";
 
-          return (
-            <main className="mx-auto flex min-h-dvh max-w-2xl flex-col gap-5 px-4 py-8">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Abroad Aspirants
+        return (
+          <Card key={item.name} className="flex flex-col gap-3 p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-semibold leading-snug">{item.name}</p>
+                {matched && (
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                    {matched.file_name && (
+                      <span className="inline-flex items-center gap-1 truncate max-w-[240px]">
+                        <FileText className="size-3 shrink-0" />
+                        <span className="truncate">{matched.file_name}</span>
+                      </span>
+                    )}
+                    {matched.current_version && matched.current_version > 1 && (
+                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
+                        v{matched.current_version}
+                      </span>
+                    )}
+                    {matched.updated_at && formatShortDate(matched.updated_at) && (
+                      <span>{formatShortDate(matched.updated_at)}</span>
+                    )}
                   </p>
-                  <p className="text-base font-semibold">Student Document Portal</p>
-                  <h1 className="mt-2 text-lg font-bold">{remoteState.studentName}</h1>
-                  <p className="text-sm text-muted-foreground">
-                    {remoteState.intake ? remoteState.intake : "Student Document Portal"}
-                    {remoteState.expiresAt && formatShortDate(remoteState.expiresAt)
-                      ? ` · Expires ${formatShortDate(remoteState.expiresAt)}`
-                      : ""}
-                  </p>
-                </div>
-                <Logo />
+                )}
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium",
+                  isItemUploading
+                    ? "bg-primary/10 text-primary"
+                    : remoteStatusBadgeStyle(statusText),
+                )}
+              >
+                {isItemUploading
+                  ? `Uploading${progressPct > 0 ? ` ${progressPct}%` : "…"}`
+                  : matched
+                    ? statusText
+                    : "Pending"}
+              </span>
+            </div>
+
+            {isItemUploading && (
+              <Progress value={Math.max(5, progressPct)} className="h-1.5" />
+            )}
+
+            {rowError && (
+              <p className="text-xs text-destructive" role="alert">
+                {rowError}
+              </p>
+            )}
+
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {allowRowUpload && (
+                  <label
+                    aria-busy={isItemUploading}
+                    className={cn(
+                      "inline-flex w-fit items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium",
+                      matched && !rowError
+                        ? "border border-border bg-background text-foreground"
+                        : "bg-primary text-primary-foreground",
+                      isItemUploading
+                        ? "cursor-not-allowed opacity-70"
+                        : "cursor-pointer hover:opacity-90",
+                    )}
+                  >
+                    {isItemUploading ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : rowError ? (
+                      <RefreshCw className="size-3.5" />
+                    ) : (
+                      <Upload className="size-3.5" />
+                    )}
+                    {isItemUploading
+                      ? "Uploading..."
+                      : rowError
+                        ? "Retry Upload"
+                        : matched
+                          ? "Replace Document"
+                          : "Upload Document"}
+                    <input
+                      type="file"
+                      className="hidden"
+                      accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                      disabled={isItemUploading}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void uploadChecklistItem(item, f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
+                {!categoryPermitted && (
+                  <span className="text-xs text-muted-foreground">
+                    Upload restricted for this link
+                  </span>
+                )}
               </div>
 
-              <div className="space-y-2">
-                <h2 className="text-lg font-semibold">Complete your document submission</h2>
-                <p className="text-sm text-muted-foreground">
-                  {uploadedCount} / {totalCount} documents submitted
+              {matched && canRead && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto h-8 text-xs"
+                  onClick={() => {
+                    setViewerFailed(false);
+                    setViewingDoc({
+                      name: item.name,
+                      doc: matched,
+                      url: fileViewUrl,
+                      downloadUrl: fileDownloadUrl,
+                    });
+                  }}
+                >
+                  <Eye className="mr-1.5 size-3.5" />
+                  View Document
+                </Button>
+              )}
+            </div>
+          </Card>
+        );
+      };
+
+      return (
+        <div className="min-h-dvh bg-background">
+          <header className="border-b bg-card">
+            <div className="mx-auto flex max-w-2xl items-start justify-between gap-4 px-4 py-5">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                  Abroad Aspirants
                 </p>
-                <Progress value={pct} className="h-2" />
+                <p className="text-sm font-semibold">Student Document Portal</p>
+                <h1 className="mt-2 truncate text-lg font-bold">{remoteState.studentName}</h1>
                 <p className="text-xs text-muted-foreground">
-                  {totalCount - uploadedCount} documents remaining
+                  {remoteState.intake ? `Intake: ${remoteState.intake}` : "Secure Upload Portal"}
+                  {remoteState.expiresAt && formatShortDate(remoteState.expiresAt)
+                    ? ` · Expires ${formatShortDate(remoteState.expiresAt)}`
+                    : ""}
                 </p>
               </div>
+              <Logo compact />
+            </div>
+          </header>
 
-              <Card className="grid grid-cols-2 gap-4 p-4">
-                <div>
-                  <p className="text-xs text-muted-foreground">Document completion</p>
-                  <p className="text-xl font-bold">
-                    {uploadedCount} / {totalCount}
-                  </p>
-                  <p className="text-xs text-muted-foreground">{pct}%</p>
-                </div>
-                <div className="grid gap-1 text-xs text-muted-foreground">
-                  <span>
-                    {remoteState.documents.filter((d) => d.status === "Verified").length} Verified
-                  </span>
-                  <span>
-                    {remoteState.documents.filter((d) => d.status === "Under Review").length} Under
-                    Review
-                  </span>
-                  <span>{totalCount - uploadedCount} Pending</span>
-                </div>
-              </Card>
+          <main className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-6">
+            <section className="space-y-2">
+              <h2 className="text-lg font-semibold">Complete your document submission</h2>
+              <p className="text-sm text-muted-foreground">
+                Upload clear scans in <strong>PDF, JPG, JPEG, or PNG</strong> format. Each document
+                uploads independently — only the file you select will show progress.
+              </p>
+              <Progress value={pct} className="mt-3 h-2" />
+              <p className="text-xs tabular-nums text-muted-foreground">
+                {requiredUploadedCount} / {requiredTotal} required documents submitted ·{" "}
+                {Math.max(0, requiredTotal - requiredUploadedCount)} remaining
+              </p>
+            </section>
 
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold">Required documents</h3>
-                {MASTER_DOCUMENT_CHECKLIST.map((item) => {
-                  const matched = remoteState.documents.find(
-                    (d) =>
-                      (d.title || "").trim().toLowerCase() === item.name.trim().toLowerCase() ||
-                      (d.document_type || "").trim().toLowerCase() ===
-                        item.name.trim().toLowerCase(),
-                  );
-                  const isItemUploading = Boolean(uploadingItems[item.name]);
-                  return (
-                    <Card key={item.name} className="flex flex-col gap-3 p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <p className="text-sm font-semibold">{item.name}</p>
-                        <span
-                          className={cn(
-                            "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium",
-                            matched
-                              ? "bg-emerald-500/10 text-emerald-700"
-                              : "bg-secondary text-muted-foreground",
-                          )}
-                        >
-                          {matched ? `✓ ${matched.status || "Submitted"}` : "! Pending"}
-                        </span>
-                      </div>
-                      <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                        <label
-                          aria-busy={isItemUploading}
-                          className={cn(
-                            "inline-flex w-fit items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground",
-                            isItemUploading
-                              ? "cursor-not-allowed opacity-70"
-                              : "cursor-pointer hover:bg-primary/90",
-                          )}
-                        >
-                          {isItemUploading ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Upload className="size-3.5" />
-                          )}
-                          {isItemUploading
-                            ? "Uploading..."
-                            : matched
-                              ? "Replace"
-                              : "Upload"}
-                          <input
-                            type="file"
-                            className="hidden"
-                            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                            disabled={isItemUploading}
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) void uploadChecklistItem(item, f);
-                              e.target.value = "";
-                            }}
-                          />
-                        </label>
-                        {previewUrls[item.name] && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="ml-auto h-8 text-xs"
-                            onClick={() => window.open(previewUrls[item.name], "_blank", "noopener,noreferrer")}
-                          >
-                            Preview
-                          </Button>
-                        )}
-                      </div>
-                    </Card>
-                  );
-                })}
+            <Card className="grid grid-cols-2 gap-4 p-4 sm:grid-cols-4">
+              <div>
+                <p className="text-xs text-muted-foreground">Completion</p>
+                <p className="text-lg font-bold tabular-nums">{pct}%</p>
               </div>
-            </main>
-          );
+              <div>
+                <p className="text-xs text-muted-foreground">Verified</p>
+                <p className="text-lg font-bold tabular-nums text-emerald-700">{verifiedCount}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Under Review</p>
+                <p className="text-lg font-bold tabular-nums text-amber-700">{underReviewCount}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Needs Action</p>
+                <p className="text-lg font-bold tabular-nums text-destructive">{rejectedCount}</p>
+              </div>
+            </Card>
+
+            <section className="space-y-4">
+              <h3 className="text-sm font-semibold">
+                Required documents ({requiredUploadedCount}/{requiredTotal})
+              </h3>
+              {groupByCat(requiredItems).map(([category, items]) => (
+                <div key={`req-${category}`} className="space-y-2">
+                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    {category}
+                  </p>
+                  <div className="grid gap-2.5">{items.map(renderChecklistRow)}</div>
+                </div>
+              ))}
+            </section>
+
+            {optionalItems.length > 0 && (
+              <section className="space-y-4">
+                <h3 className="text-sm font-semibold">Optional documents</h3>
+                {groupByCat(optionalItems).map(([category, items]) => (
+                  <div key={`opt-${category}`} className="space-y-2">
+                    <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                      {category}
+                    </p>
+                    <div className="grid gap-2.5">{items.map(renderChecklistRow)}</div>
+                  </div>
+                ))}
+              </section>
+            )}
+
+            <p className="pb-8 text-center text-xs text-muted-foreground">
+              Need help? Contact your counselor. All files are encrypted and accessible only to
+              authorized staff.
+            </p>
+          </main>
+
+          {viewingDoc && (
+            <div
+              className="fixed inset-0 z-50 flex flex-col bg-background/95 p-4 backdrop-blur-sm"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`View ${viewingDoc.name}`}
+            >
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 border-b pb-3">
+                <div className="min-w-0">
+                  <h2 className="truncate text-sm font-semibold sm:text-base">{viewingDoc.name}</h2>
+                  {viewingDoc.doc.file_name && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {viewingDoc.doc.file_name}
+                      {viewingDoc.doc.current_version && viewingDoc.doc.current_version > 1
+                        ? ` · v${viewingDoc.doc.current_version}`
+                        : ""}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button asChild size="sm" variant="outline" className="h-8 text-xs">
+                    <a href={viewingDoc.downloadUrl} download>
+                      <Download className="mr-1.5 size-3.5" />
+                      Download
+                    </a>
+                  </Button>
+                  <Button asChild size="sm" variant="outline" className="hidden h-8 text-xs sm:inline-flex">
+                    <a href={viewingDoc.url} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="mr-1.5 size-3.5" />
+                      Open
+                    </a>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 w-8 p-0"
+                    onClick={() => setViewingDoc(null)}
+                    aria-label="Close document preview"
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="mx-auto mt-4 flex w-full max-w-4xl flex-1 items-center justify-center overflow-hidden rounded-lg border bg-card">
+                {viewerFailed ? (
+                  <div className="p-6 text-center">
+                    <p className="text-sm font-medium">Preview unavailable in this browser.</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      You can still download the document securely below.
+                    </p>
+                    <Button asChild size="sm" className="mt-4">
+                      <a href={viewingDoc.downloadUrl} download>
+                        <Download className="mr-1.5 size-3.5" />
+                        Download document
+                      </a>
+                    </Button>
+                  </div>
+                ) : (viewingDoc.doc.mime_type || "").startsWith("image/") ||
+                  /\.(jpe?g|png)$/i.test(viewingDoc.doc.file_name || "") ? (
+                  <img
+                    src={viewingDoc.url}
+                    alt={viewingDoc.name}
+                    className="max-h-full max-w-full object-contain p-2"
+                    onError={() => setViewerFailed(true)}
+                  />
+                ) : (viewingDoc.doc.mime_type || "").includes("pdf") ||
+                  /\.pdf$/i.test(viewingDoc.doc.file_name || "") ? (
+                  <iframe
+                    src={viewingDoc.url}
+                    title={viewingDoc.name}
+                    className="h-full w-full"
+                    onError={() => setViewerFailed(true)}
+                  />
+                ) : (
+                  <div className="p-6 text-center">
+                    <p className="text-sm font-medium">
+                      Inline preview is not supported for this file type.
+                    </p>
+                    <Button asChild size="sm" className="mt-4">
+                      <a href={viewingDoc.downloadUrl} download>
+                        <Download className="mr-1.5 size-3.5" />
+                        Download document
+                      </a>
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      );
     }
     if (remoteState.kind === "expired") {
       return (

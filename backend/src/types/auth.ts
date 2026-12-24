@@ -22,6 +22,7 @@ export interface PortalTokenContext {
   scopes: string[];
   maxUploads: number;
   uploadsCount: number;
+  expiresAt?: string;
 }
 
 /* eslint-disable @typescript-eslint/no-namespace */
