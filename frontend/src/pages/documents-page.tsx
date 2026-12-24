@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
-import { apiRequest } from "@/lib/api-client";
+import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Download, ShieldCheck, Trash2 } from "lucide-react";
@@ -45,39 +44,6 @@ export function DocumentsPage() {
   const [studentId, setStudentId] = useState("all");
   const [dateRange, setDateRange] = useState("all");
   const [pendingDelete, setPendingDelete] = useState<string[] | null>(null);
-  const [remoteDocs, setRemoteDocs] = useState<
-    Array<{
-      id: string;
-      student_id: string;
-      title: string;
-      document_type: string;
-      category: string;
-      status: string;
-      updated_at?: string;
-    }>
-  >([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void apiRequest<
-      Array<{
-        id: string;
-        student_id: string;
-        title: string;
-        document_type: string;
-        category: string;
-        status: string;
-        updated_at?: string;
-      }>
-    >("/documents")
-      .then((rows) => {
-        if (!cancelled && Array.isArray(rows)) setRemoteDocs(rows);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const nameSuggestions = useMemo(() => {
     const map = new Map<string, { label: string; hint: string }>();
@@ -196,36 +162,6 @@ export function DocumentsPage() {
         <StatCard label="Rejected" value={kpis.rejected} />
         <StatCard label="Student Uploads" value={kpis.studentUploads} />
       </div>
-      {remoteDocs.length > 0 && (
-        <div className="rounded-xl border bg-card p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">
-              Synced MongoDB Uploads ({remoteDocs.length})
-            </h2>
-            <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
-              Live from MongoDB Atlas
-            </span>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {remoteDocs.map((d) => (
-              <div
-                key={d.id}
-                className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{d.title || d.document_type}</div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {students[d.student_id]?.name ?? d.student_id} · {d.category}
-                  </div>
-                </div>
-                <span className="ml-2 shrink-0 rounded-full bg-secondary px-2 py-0.5 text-xs">
-                  {d.status}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
       <DataTable
         data={filtered}
         columns={columns}
