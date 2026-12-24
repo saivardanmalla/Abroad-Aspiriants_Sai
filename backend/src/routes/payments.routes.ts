@@ -9,15 +9,18 @@ import {
 import { validateBody } from "../middleware/validate.middleware.js";
 import {
   createPaymentRecord,
+  getOrganizationPaymentDashboard,
   handleRazorpayWebhook,
   listScopedPayments,
   recordPartialPayment,
   recordPaymentRefund,
+  recordStudentPaymentForPortal,
 } from "../services/payment.service.js";
 import {
   createPaymentSchema,
   createRefundSchema,
   recordPaymentInstallmentSchema,
+  recordStudentPaymentSchema,
 } from "../validators/crm.validators.js";
 
 export const paymentsRouter: ExpressRouter = Router();
@@ -52,6 +55,44 @@ function reqMeta(req: { requestId?: string; ip?: string; headers: Record<string,
       typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
   };
 }
+
+paymentsRouter.get(
+  "/dashboard",
+  authenticate(),
+  authorizePermission("payments.read"),
+  async (req, res, next) => {
+    try {
+      const dashboard = await getOrganizationPaymentDashboard(req.principal!);
+      res.json(dashboard);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+paymentsRouter.post(
+  "/record",
+  authenticate(),
+  authorizePermission("students.update"),
+  validateBody(recordStudentPaymentSchema),
+  async (req, res, next) => {
+    try {
+      const idempotencyKey =
+        typeof req.headers["idempotency-key"] === "string"
+          ? req.headers["idempotency-key"].trim()
+          : undefined;
+      const result = await recordStudentPaymentForPortal(
+        req.principal!,
+        req.body,
+        idempotencyKey,
+        reqMeta(req),
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 paymentsRouter.get(
   "/",

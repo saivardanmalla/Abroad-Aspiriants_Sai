@@ -79,7 +79,11 @@ export function Sidebar({
   const { role, base } = useWorkspace();
   const user = useAppStore((s) => s.currentUser);
   const { hasPermission } = usePermissions();
-  const showPayments = useCanViewPayments() && hasPermission("payments.read");
+  const canViewPayLocal = useCanViewPayments();
+  const showPayments =
+    user?.role === "admin" ||
+    hasPermission("payments.read") ||
+    (user?.role === "employee" && canViewPayLocal && hasPermission("payments.read"));
   const setTheme = useAppStore((s) => s.setTheme);
   const navigate = useNavigate();
 

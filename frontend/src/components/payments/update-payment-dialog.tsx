@@ -22,6 +22,7 @@ import {
 import { FormField } from "@/components/form-field";
 import { PaymentBadge } from "@/components/status-badge";
 import { useAppStore } from "@/lib/store";
+import { apiRequest, ApiError } from "@/lib/api-client";
 import { formatINR, formatDate } from "@/lib/format";
 import {
   calculateRemainingAfterPayment,
@@ -170,6 +171,32 @@ export function UpdatePaymentDialog({
     setIsSaving(true);
     try {
       const chosenMethod = method === "Other" && customMethod.trim() ? customMethod.trim() : method;
+      const targetStudentId = student.backendId || student.id;
+      const idempotencyKey = `pay-${targetStudentId}-${numAmount}-${paymentDate}-${reference.trim() || "noref"}-${Date.now()}`;
+
+      try {
+        await apiRequest("/payments/record", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({
+            student_id: targetStudentId,
+            total_fee: financialSummary.totalFee,
+            discount: financialSummary.discount,
+            amount_paid: numAmount,
+            payment_method: chosenMethod,
+            payment_date: paymentDate,
+            reference_number: reference.trim() || undefined,
+            notes: notes.trim() || undefined,
+          }),
+        });
+      } catch (err: unknown) {
+        const msg =
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to save payment to database. Please try again.";
+        toast.error(msg);
+        return;
+      }
 
       const res = recordStudentPayment({
         studentId: student.id,

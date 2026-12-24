@@ -119,6 +119,19 @@ export const createPaymentSchema = z.object({
 export const recordPaymentInstallmentSchema = z.object({
   amount_paid: z.coerce.number().positive().max(100_000_000),
   reference_number: z.string().trim().min(2).max(120).optional(),
+  payment_method: z.string().trim().min(1).max(64).optional(),
+  payment_date: z.string().trim().max(40).optional(),
+  notes: z.string().max(2000).optional(),
+});
+
+export const recordStudentPaymentSchema = z.object({
+  student_id: z.string().trim().min(1).max(120),
+  total_fee: z.coerce.number().min(0).max(100_000_000).optional(),
+  discount: z.coerce.number().min(0).max(100_000_000).optional(),
+  amount_paid: z.coerce.number().positive().max(100_000_000),
+  payment_method: z.string().trim().min(1).max(64).default("Bank Transfer"),
+  payment_date: z.string().trim().max(40).optional(),
+  reference_number: z.string().trim().max(120).optional(),
   notes: z.string().max(2000).optional(),
 });
 

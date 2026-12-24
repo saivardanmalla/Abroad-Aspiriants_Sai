@@ -23,50 +23,724 @@ interface PaymentDoc {
   student_id: string;
   category: string;
   amount: string;
+  discount?: string;
   paid_amount: string;
   currency: string;
   status: string;
   razorpay_order_id: string | null;
   razorpay_payment_id: string | null;
+  recorded_by_id?: string | null;
+  recorded_by_name?: string | null;
   paid_at: Date | string | null;
   notes: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
+function toCentsAllowZero(amount: number | string | undefined | null): number {
+  if (amount === undefined || amount === null || amount === "") return 0;
+  const n = typeof amount === "number" ? amount : Number(amount);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(n * 100);
+}
+
+/**
+ * Organization-wide payment listing for Admins and employees explicitly granted `payments.read`.
+ * Authorization is enforced at the route level via `authorizePermission("payments.read")`
+ * (deny-by-default for counselors).
+ */
 export async function listScopedPayments(p: Principal) {
-  const [paymentsCol, studentsCol] = await Promise.all([
+  const [paymentsCol, studentsCol, employeesCol] = await Promise.all([
     getCollection<PaymentDoc>(COLLECTIONS.payments),
-    getCollection<{ id: string }>(COLLECTIONS.students),
+    getCollection<{
+      id: string;
+      application_id?: string;
+      first_name?: string;
+      last_name?: string;
+      assigned_counselor_id?: string | null;
+    }>(COLLECTIONS.students),
+    getCollection<{ id: string; full_name?: string; email?: string }>(COLLECTIONS.employees),
   ]);
 
-  const filter: Record<string, unknown> = { organization_id: p.organizationId };
-  if (p.isCounselorOnly) {
-    const empId = p.employeeId ?? "00000000-0000-0000-0000-000000000000";
-    const assignedStudents = await studentsCol
+  const [rows, students, employees] = await Promise.all([
+    paymentsCol
+      .find({ organization_id: p.organizationId }, { projection: { _id: 0 } })
+      .sort({ updated_at: -1, created_at: -1 })
+      .toArray(),
+    studentsCol
       .find(
-        { organization_id: p.organizationId, assigned_counselor_id: empId },
-        { projection: { _id: 0, id: 1 } },
+        { organization_id: p.organizationId },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            application_id: 1,
+            first_name: 1,
+            last_name: 1,
+            assigned_counselor_id: 1,
+          },
+        },
       )
-      .toArray();
-    const studentIds = assignedStudents.map((s) => s.id);
-    if (studentIds.length === 0) return [];
-    filter.student_id = { $in: studentIds };
-  }
+      .toArray(),
+    employeesCol
+      .find({ organization_id: p.organizationId }, { projection: { _id: 0, id: 1, full_name: 1, email: 1 } })
+      .toArray(),
+  ]);
 
-  const rows = await paymentsCol
-    .find(filter, { projection: { _id: 0 } })
-    .sort({ created_at: -1 })
-    .toArray();
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  const empById = new Map(employees.map((e) => [e.id, e]));
 
   return rows.map((r) => {
-    const totalCents = Math.round(Number(r.amount) * 100);
-    const paidCents = Math.round(Number(r.paid_amount) * 100);
+    const totalCents = toCentsAllowZero(r.amount);
+    const discountCents = Math.min(totalCents, toCentsAllowZero(r.discount));
+    const netCents = Math.max(0, totalCents - discountCents);
+    const paidCents = toCentsAllowZero(r.paid_amount);
+    const st = studentById.get(r.student_id);
+    const studentName = st
+      ? [st.first_name, st.last_name].filter(Boolean).join(" ").trim() || st.application_id || st.id
+      : r.student_id;
+    const assignedEmp = st?.assigned_counselor_id ? empById.get(st.assigned_counselor_id) : undefined;
     return {
       ...stripId(r as unknown as Record<string, unknown>),
-      remaining_balance: formatCents(Math.max(0, totalCents - paidCents)),
+      student_name: studentName,
+      student_application_id: st?.application_id ?? r.student_id,
+      assigned_counselor_id: st?.assigned_counselor_id ?? null,
+      assigned_counselor_name: assignedEmp?.full_name ?? null,
+      discount: formatCents(discountCents),
+      net_payable: formatCents(netCents),
+      remaining_balance: formatCents(Math.max(0, netCents - paidCents)),
+      recorded_by_name: r.recorded_by_name ?? null,
     };
   });
+}
+
+export async function getOrganizationPaymentDashboard(p: Principal) {
+  const [paymentsCol, studentsCol, auditCol, usersCol, employeesCol] = await Promise.all([
+    getCollection<PaymentDoc>(COLLECTIONS.payments),
+    getCollection<{
+      id: string;
+      application_id?: string;
+      first_name?: string;
+      last_name?: string;
+      assigned_counselor_id?: string | null;
+      is_archived?: boolean;
+    }>(COLLECTIONS.students),
+    getCollection<{
+      id: string;
+      payment_id: string;
+      student_id: string;
+      actor_id?: string | null;
+      actor_name?: string | null;
+      event_type: string;
+      amount_delta: string;
+      previous_paid_amount?: string;
+      new_paid_amount?: string;
+      previous_status?: string | null;
+      new_status?: string | null;
+      payment_method?: string | null;
+      payment_date?: string | null;
+      reference_number?: string | null;
+      notes?: string | null;
+      created_at: Date | string;
+    }>(COLLECTIONS.paymentAuditHistory),
+    getCollection<{ id: string; full_name?: string; email?: string }>(COLLECTIONS.users),
+    getCollection<{ id: string; user_id?: string; full_name?: string; email?: string }>(
+      COLLECTIONS.employees,
+    ),
+  ]);
+
+  const [paymentRows, studentRows, auditRows, userRows, empRows] = await Promise.all([
+    paymentsCol
+      .find({ organization_id: p.organizationId }, { projection: { _id: 0 } })
+      .sort({ updated_at: -1, created_at: -1 })
+      .toArray(),
+    studentsCol
+      .find(
+        { organization_id: p.organizationId, is_archived: { $ne: true } },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            application_id: 1,
+            first_name: 1,
+            last_name: 1,
+            assigned_counselor_id: 1,
+          },
+        },
+      )
+      .toArray(),
+    auditCol
+      .find({ organization_id: p.organizationId }, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .toArray(),
+    usersCol
+      .find({ organization_id: p.organizationId }, { projection: { _id: 0, id: 1, full_name: 1, email: 1 } })
+      .toArray(),
+    employeesCol
+      .find(
+        { organization_id: p.organizationId },
+        { projection: { _id: 0, id: 1, user_id: 1, full_name: 1, email: 1 } },
+      )
+      .toArray(),
+  ]);
+
+  const studentById = new Map(studentRows.map((s) => [s.id, s]));
+  const userById = new Map(userRows.map((u) => [u.id, u]));
+  const empById = new Map(empRows.map((e) => [e.id, e]));
+  const empByUserId = new Map(empRows.filter((e) => e.user_id).map((e) => [e.user_id!, e]));
+
+  let totalFeesCents = 0;
+  let totalDiscountsCents = 0;
+  let totalNetCents = 0;
+  let totalCollectedCents = 0;
+  let totalOutstandingCents = 0;
+  let paidCount = 0;
+  let partialCount = 0;
+  let unpaidCount = 0;
+
+  const studentFinancials = new Map<
+    string,
+    {
+      totalCents: number;
+      discountCents: number;
+      netCents: number;
+      paidCents: number;
+      remainingCents: number;
+      status: "Paid" | "Partially Paid" | "Unpaid" | "Refunded";
+    }
+  >();
+
+  const enrichedPayments = paymentRows.map((r) => {
+    const totalCents = toCentsAllowZero(r.amount);
+    const discountCents = Math.min(totalCents, toCentsAllowZero(r.discount));
+    const netCents = Math.max(0, totalCents - discountCents);
+    const paidCents = toCentsAllowZero(r.paid_amount);
+    const remainingCents = Math.max(0, netCents - paidCents);
+    const derivedStatus: "Paid" | "Partially Paid" | "Unpaid" | "Refunded" =
+      r.status === "Refunded"
+        ? "Refunded"
+        : paidCents <= 0
+          ? "Unpaid"
+          : remainingCents <= 0
+            ? "Paid"
+            : "Partially Paid";
+
+    totalFeesCents += totalCents;
+    totalDiscountsCents += discountCents;
+    totalNetCents += netCents;
+    totalCollectedCents += paidCents;
+    totalOutstandingCents += remainingCents;
+
+    if (derivedStatus === "Paid") paidCount += 1;
+    else if (derivedStatus === "Partially Paid") partialCount += 1;
+    else unpaidCount += 1;
+
+    const prevStudent = studentFinancials.get(r.student_id);
+    if (prevStudent) {
+      const nextTotal = prevStudent.totalCents + totalCents;
+      const nextDisc = prevStudent.discountCents + discountCents;
+      const nextNet = prevStudent.netCents + netCents;
+      const nextPaid = prevStudent.paidCents + paidCents;
+      const nextRem = Math.max(0, nextNet - nextPaid);
+      studentFinancials.set(r.student_id, {
+        totalCents: nextTotal,
+        discountCents: nextDisc,
+        netCents: nextNet,
+        paidCents: nextPaid,
+        remainingCents: nextRem,
+        status: nextPaid <= 0 ? "Unpaid" : nextRem <= 0 ? "Paid" : "Partially Paid",
+      });
+    } else {
+      studentFinancials.set(r.student_id, {
+        totalCents,
+        discountCents,
+        netCents,
+        paidCents,
+        remainingCents,
+        status: derivedStatus,
+      });
+    }
+
+    const st = studentById.get(r.student_id);
+    const studentName = st
+      ? [st.first_name, st.last_name].filter(Boolean).join(" ").trim() || st.application_id || st.id
+      : r.student_id;
+    const assignedEmp = st?.assigned_counselor_id ? empById.get(st.assigned_counselor_id) : undefined;
+    const recUser = r.recorded_by_id ? userById.get(r.recorded_by_id) : undefined;
+
+    return {
+      id: r.id,
+      student_id: r.student_id,
+      student_name: studentName,
+      student_application_id: st?.application_id ?? r.student_id,
+      assigned_counselor_id: st?.assigned_counselor_id ?? null,
+      assigned_counselor_name: assignedEmp?.full_name ?? null,
+      category: r.category,
+      total_fee: totalCents / 100,
+      discount: discountCents / 100,
+      net_payable: netCents / 100,
+      paid_amount: paidCents / 100,
+      remaining_balance: remainingCents / 100,
+      status: derivedStatus,
+      recorded_by_name: r.recorded_by_name ?? recUser?.full_name ?? "Unattributed / Legacy",
+      last_payment_at: r.paid_at ?? r.updated_at ?? r.created_at,
+      notes: r.notes ?? null,
+    };
+  });
+
+  // Include only real collection events in transactions (not voided / zero-amount creation stubs)
+  const transactions = auditRows
+    .filter((a) => {
+      if (a.event_type === "installment_recorded" || a.event_type === "payment_recorded") {
+        return toCentsAllowZero(a.amount_delta) > 0;
+      }
+      return false;
+    })
+    .map((a) => {
+      const st = studentById.get(a.student_id);
+      const studentName = st
+        ? [st.first_name, st.last_name].filter(Boolean).join(" ").trim() || st.application_id || st.id
+        : a.student_id;
+      const actorUser = a.actor_id ? userById.get(a.actor_id) : undefined;
+      const actorEmp = a.actor_id ? empByUserId.get(a.actor_id) : undefined;
+      const recordedByName =
+        a.actor_name ||
+        actorEmp?.full_name ||
+        actorUser?.full_name ||
+        actorUser?.email ||
+        "Unattributed / Legacy";
+      const amountCents = toCentsAllowZero(a.amount_delta);
+      const dateStr =
+        a.payment_date ||
+        (a.created_at instanceof Date ? a.created_at.toISOString() : String(a.created_at));
+      return {
+        id: a.id,
+        payment_id: a.payment_id,
+        student_id: a.student_id,
+        student_name: studentName,
+        student_application_id: st?.application_id ?? a.student_id,
+        employee_id: a.actor_id ?? "unattributed",
+        recorded_by_name: recordedByName,
+        amount: amountCents / 100,
+        payment_method: a.payment_method || "Bank Transfer",
+        reference_number: a.reference_number || null,
+        payment_date: dateStr,
+        status: "Completed",
+        notes: a.notes || null,
+        created_at: a.created_at instanceof Date ? a.created_at.toISOString() : String(a.created_at),
+      };
+    });
+
+  // Employee-wise collection report (attributed strictly to the recording actor)
+  const empMap = new Map<
+    string,
+    {
+      employee_id: string;
+      employee_name: string;
+      student_ids: Set<string>;
+      paid_students: Set<string>;
+      partial_students: Set<string>;
+      unpaid_students: Set<string>;
+      collected_cents: number;
+      outstanding_cents: number;
+    }
+  >();
+
+  for (const t of transactions) {
+    const key = t.employee_id || "unattributed";
+    let entry = empMap.get(key);
+    if (!entry) {
+      entry = {
+        employee_id: key,
+        employee_name: t.recorded_by_name || "Unattributed / Legacy",
+        student_ids: new Set(),
+        paid_students: new Set(),
+        partial_students: new Set(),
+        unpaid_students: new Set(),
+        collected_cents: 0,
+        outstanding_cents: 0,
+      };
+      empMap.set(key, entry);
+    }
+    entry.collected_cents += Math.round(t.amount * 100);
+    entry.student_ids.add(t.student_id);
+  }
+
+  for (const [studentId, fin] of studentFinancials.entries()) {
+    const st = studentById.get(studentId);
+    const assignedEmp = st?.assigned_counselor_id ? empById.get(st.assigned_counselor_id) : undefined;
+    const key = assignedEmp?.user_id || st?.assigned_counselor_id || "unattributed";
+    let entry = empMap.get(key);
+    if (!entry) {
+      entry = {
+        employee_id: key,
+        employee_name: assignedEmp?.full_name || "Unattributed / Legacy",
+        student_ids: new Set(),
+        paid_students: new Set(),
+        partial_students: new Set(),
+        unpaid_students: new Set(),
+        collected_cents: 0,
+        outstanding_cents: 0,
+      };
+      empMap.set(key, entry);
+    }
+    entry.student_ids.add(studentId);
+    entry.outstanding_cents += fin.remainingCents;
+    if (fin.status === "Paid") entry.paid_students.add(studentId);
+    else if (fin.status === "Partially Paid") entry.partial_students.add(studentId);
+    else entry.unpaid_students.add(studentId);
+  }
+
+  const employeeSummary = [...empMap.values()]
+    .map((e) => ({
+      employee_id: e.employee_id,
+      employee_name: e.employee_name,
+      students_handled: e.student_ids.size,
+      paid_students: e.paid_students.size,
+      partial_students: e.partial_students.size,
+      unpaid_students: e.unpaid_students.size,
+      amount_collected: e.collected_cents / 100,
+      outstanding_amount: e.outstanding_cents / 100,
+    }))
+    .sort((a, b) => b.amount_collected - a.amount_collected);
+
+  // Monthly collections chart
+  const monthMap = new Map<string, number>();
+  const methodMap = new Map<string, number>();
+  for (const t of transactions) {
+    const d = new Date(t.payment_date);
+    const monthKey = Number.isNaN(d.getTime())
+      ? "Unknown"
+      : `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    monthMap.set(monthKey, (monthMap.get(monthKey) ?? 0) + Math.round(t.amount * 100));
+    methodMap.set(
+      t.payment_method,
+      (methodMap.get(t.payment_method) ?? 0) + Math.round(t.amount * 100),
+    );
+  }
+
+  const monthlyCollections = [...monthMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, cents]) => ({ month, collected: cents / 100 }));
+
+  const methodBreakdown = [...methodMap.entries()]
+    .map(([method, cents]) => ({ method, amount: cents / 100 }))
+    .sort((a, b) => b.amount - a.amount);
+
+  return {
+    summary: {
+      total_students: studentRows.length,
+      paid_students: paidCount,
+      partially_paid_students: partialCount,
+      unpaid_students: unpaidCount,
+      total_fees: totalFeesCents / 100,
+      total_discounts: totalDiscountsCents / 100,
+      net_payable: totalNetCents / 100,
+      total_collected: totalCollectedCents / 100,
+      total_outstanding: totalOutstandingCents / 100,
+      total_transactions: transactions.length,
+    },
+    payments: enrichedPayments,
+    transactions,
+    employee_summary: employeeSummary,
+    monthly_collections: monthlyCollections,
+    method_breakdown: methodBreakdown,
+  };
+}
+
+/**
+ * Record a student installment directly from either the Admin or Employee Update Payment modal.
+ * Always attributes the transaction to the authenticated `Principal` (`p.userId`, `p.fullName`).
+ */
+export async function recordStudentPaymentForPortal(
+  p: Principal,
+  input: {
+    student_id: string;
+    total_fee?: number;
+    discount?: number;
+    amount_paid: number;
+    payment_method: string;
+    payment_date?: string;
+    reference_number?: string;
+    notes?: string;
+  },
+  idempotencyKey: string | undefined,
+  meta: { requestId?: string; ipAddress?: string; userAgent?: string },
+) {
+  const deltaCents = toCents(input.amount_paid);
+  const reqHash = crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
+
+  const [idemCol, studentsCol, paymentsCol, auditCol] = await Promise.all([
+    getCollection<{
+      request_hash: string;
+      response_status: number;
+      response_body: Record<string, unknown>;
+    }>(COLLECTIONS.idempotencyKeys),
+    getCollection<{
+      id: string;
+      application_id?: string;
+      assigned_counselor_id?: string | null;
+      is_archived?: boolean;
+    }>(COLLECTIONS.students),
+    getCollection<PaymentDoc>(COLLECTIONS.payments),
+    getCollection(COLLECTIONS.paymentAuditHistory),
+  ]);
+
+  if (idempotencyKey) {
+    const existingIdem = await idemCol.findOne(
+      {
+        organization_id: p.organizationId,
+        scope: "payment.record",
+        idempotency_key: idempotencyKey,
+      },
+      { projection: { _id: 0 } },
+    );
+    if (existingIdem) {
+      if (existingIdem.request_hash !== reqHash) {
+        throw new ConflictError("Idempotency key reused with different payload");
+      }
+      return existingIdem.response_body;
+    }
+  }
+
+  // Match student by backend UUID or application_id within the organization
+  const student = await studentsCol.findOne(
+    {
+      organization_id: p.organizationId,
+      is_archived: { $ne: true },
+      $or: [{ id: input.student_id }, { application_id: input.student_id }],
+    },
+    { projection: { _id: 0, id: 1, application_id: 1, assigned_counselor_id: 1 } },
+  );
+  if (!student) throw new NotFoundError("Student not found in database");
+
+  if (
+    p.isCounselorOnly &&
+    student.assigned_counselor_id &&
+    student.assigned_counselor_id !== p.employeeId
+  ) {
+    throw new ForbiddenError("You are not authorized to record payments for this student");
+  }
+
+  const now = new Date();
+  const paymentDate = input.payment_date?.trim() || now.toISOString().slice(0, 10);
+
+  const pay = await paymentsCol.findOne(
+    {
+      organization_id: p.organizationId,
+      student_id: student.id,
+      status: { $ne: "Refunded" },
+    },
+    { projection: { _id: 0 } },
+  );
+
+  if (!pay) {
+    const totalFeeCents =
+      input.total_fee !== undefined && input.total_fee > 0
+        ? Math.round(input.total_fee * 100)
+        : deltaCents;
+    const discountCents = Math.min(totalFeeCents, toCentsAllowZero(input.discount));
+    const netCents = Math.max(0, totalFeeCents - discountCents);
+    if (deltaCents > netCents) {
+      throw new BadRequestError("Payment exceeds net payable balance");
+    }
+    const nextStatus = deltaCents >= netCents ? "Paid" : "Partially Paid";
+    const payId = crypto.randomUUID();
+    const orderId = `order_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
+    const newPay: PaymentDoc = {
+      id: payId,
+      organization_id: p.organizationId,
+      student_id: student.id,
+      category: "Consultancy Fee",
+      amount: formatCents(totalFeeCents),
+      discount: formatCents(discountCents),
+      paid_amount: formatCents(deltaCents),
+      currency: "INR",
+      status: nextStatus,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: null,
+      recorded_by_id: p.userId,
+      recorded_by_name: p.fullName,
+      paid_at: now,
+      notes: input.notes ?? null,
+      created_at: now,
+      updated_at: now,
+    };
+    await paymentsCol.insertOne(newPay);
+
+    const txnId = crypto.randomUUID();
+    await auditCol.insertOne({
+      id: txnId,
+      organization_id: p.organizationId,
+      payment_id: payId,
+      student_id: student.id,
+      actor_id: p.userId,
+      actor_name: p.fullName,
+      event_type: "installment_recorded",
+      amount_delta: formatCents(deltaCents),
+      previous_paid_amount: "0.00",
+      new_paid_amount: formatCents(deltaCents),
+      previous_status: "Unpaid",
+      new_status: nextStatus,
+      payment_method: input.payment_method,
+      payment_date: paymentDate,
+      reference_number: input.reference_number ?? null,
+      notes: input.notes ?? null,
+      created_at: now,
+    });
+
+    const body: Record<string, unknown> = {
+      payment_id: payId,
+      transaction_id: txnId,
+      student_id: student.id,
+      total_fee: totalFeeCents / 100,
+      discount: discountCents / 100,
+      net_payable: netCents / 100,
+      paid_amount: deltaCents / 100,
+      remaining_balance: Math.max(0, netCents - deltaCents) / 100,
+      status: nextStatus,
+      recorded_by_name: p.fullName,
+    };
+
+    if (idempotencyKey) {
+      await idemCol.insertOne({
+        id: crypto.randomUUID(),
+        organization_id: p.organizationId,
+        actor_id: p.userId,
+        scope: "payment.record",
+        idempotency_key: idempotencyKey,
+        request_hash: reqHash,
+        response_status: 201,
+        response_body: body,
+        created_at: now,
+      } as never);
+    }
+
+    await recordAuditEvent({
+      organizationId: p.organizationId,
+      actorId: p.userId,
+      actorEmail: p.email,
+      actorRole: [...p.roles].join(","),
+      action: "payment.recorded",
+      resourceType: "payment",
+      resourceId: payId,
+      requestId: meta.requestId,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      changedFields: { amount_paid: formatCents(deltaCents), status: nextStatus },
+    });
+
+    return body;
+  }
+
+  const totalFeeCents =
+    input.total_fee !== undefined && input.total_fee > 0
+      ? Math.max(toCentsAllowZero(pay.amount), Math.round(input.total_fee * 100))
+      : toCentsAllowZero(pay.amount);
+  const discountCents = Math.min(
+    totalFeeCents,
+    input.discount !== undefined ? Math.round(input.discount * 100) : toCentsAllowZero(pay.discount),
+  );
+  const netCents = Math.max(0, totalFeeCents - discountCents);
+  const prevPaidCents = toCentsAllowZero(pay.paid_amount);
+  const nextPaidCents = prevPaidCents + deltaCents;
+
+  if (nextPaidCents > netCents) {
+    throw new BadRequestError("Payment exceeds remaining balance");
+  }
+
+  const nextStatus = nextPaidCents >= netCents ? "Paid" : "Partially Paid";
+  const updated = await paymentsCol.findOneAndUpdate(
+    {
+      id: pay.id,
+      organization_id: p.organizationId,
+      paid_amount: pay.paid_amount,
+    },
+    {
+      $set: {
+        amount: formatCents(totalFeeCents),
+        discount: formatCents(discountCents),
+        paid_amount: formatCents(nextPaidCents),
+        status: nextStatus,
+        recorded_by_id: p.userId,
+        recorded_by_name: p.fullName,
+        paid_at: now,
+        updated_at: now,
+      },
+    },
+    { returnDocument: "after", projection: { _id: 0 } },
+  );
+  if (!updated) {
+    throw new ConflictError("Payment was modified concurrently; please retry");
+  }
+
+  const txnId = crypto.randomUUID();
+  await auditCol.insertOne({
+    id: txnId,
+    organization_id: p.organizationId,
+    payment_id: pay.id,
+    student_id: student.id,
+    actor_id: p.userId,
+    actor_name: p.fullName,
+    event_type: "installment_recorded",
+    amount_delta: formatCents(deltaCents),
+    previous_paid_amount: formatCents(prevPaidCents),
+    new_paid_amount: formatCents(nextPaidCents),
+    previous_status: pay.status,
+    new_status: nextStatus,
+    payment_method: input.payment_method,
+    payment_date: paymentDate,
+    reference_number: input.reference_number ?? null,
+    notes: input.notes ?? null,
+    created_at: now,
+  });
+
+  const body: Record<string, unknown> = {
+    payment_id: pay.id,
+    transaction_id: txnId,
+    student_id: student.id,
+    total_fee: totalFeeCents / 100,
+    discount: discountCents / 100,
+    net_payable: netCents / 100,
+    paid_amount: nextPaidCents / 100,
+    remaining_balance: Math.max(0, netCents - nextPaidCents) / 100,
+    status: nextStatus,
+    recorded_by_name: p.fullName,
+  };
+
+  if (idempotencyKey) {
+    await idemCol.insertOne({
+      id: crypto.randomUUID(),
+      organization_id: p.organizationId,
+      actor_id: p.userId,
+      scope: "payment.record",
+      idempotency_key: idempotencyKey,
+      request_hash: reqHash,
+      response_status: 200,
+      response_body: body,
+      created_at: now,
+    } as never);
+  }
+
+  await recordAuditEvent({
+    organizationId: p.organizationId,
+    actorId: p.userId,
+    actorEmail: p.email,
+    actorRole: [...p.roles].join(","),
+    action: "payment.installment_recorded",
+    resourceType: "payment",
+    resourceId: pay.id,
+    requestId: meta.requestId,
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    changedFields: {
+      previous_paid_amount: formatCents(prevPaidCents),
+      new_paid_amount: formatCents(nextPaidCents),
+      status: nextStatus,
+    },
+  });
+
+  return body;
 }
 
 export async function createPaymentRecord(
@@ -194,7 +868,13 @@ export async function createPaymentRecord(
 export async function recordPartialPayment(
   p: Principal,
   paymentId: string,
-  input: { amount_paid: number; reference_number?: string; notes?: string },
+  input: {
+    amount_paid: number;
+    reference_number?: string;
+    payment_method?: string;
+    payment_date?: string;
+    notes?: string;
+  },
   idempotencyKey: string | undefined,
   meta: { requestId?: string; ipAddress?: string; userAgent?: string },
 ) {
@@ -276,12 +956,15 @@ export async function recordPartialPayment(
     payment_id: pay.id,
     student_id: pay.student_id,
     actor_id: p.userId,
+    actor_name: p.fullName,
     event_type: "installment_recorded",
     amount_delta: formatCents(deltaCents),
     previous_paid_amount: formatCents(prevPaidCents),
     new_paid_amount: formatCents(nextPaidCents),
     previous_status: pay.status,
     new_status: nextStatus,
+    payment_method: input.payment_method ?? "Bank Transfer",
+    payment_date: input.payment_date ?? now.toISOString().slice(0, 10),
     reference_number: input.reference_number ?? null,
     notes: input.notes ?? null,
     created_at: now,
