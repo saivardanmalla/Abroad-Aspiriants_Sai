@@ -63,7 +63,7 @@ export function EmployeeDashboardPage() {
               paidAmount: 0,
               createdAt: row.created_at || new Date().toISOString(),
               updatedAt: row.updated_at || new Date().toISOString(),
-            } as (typeof prev.students)[number]);
+            } as unknown as (typeof prev.students)[number]);
           }
           return { students: [...byId.values()] };
         });
