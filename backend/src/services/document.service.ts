@@ -540,7 +540,11 @@ export async function listScopedDocuments(p: Principal, studentId?: string) {
     const empId = p.employeeId ?? "00000000-0000-0000-0000-000000000000";
     const assignedStudents = await studentsCol
       .find(
-        { organization_id: p.organizationId, assigned_counselor_id: empId },
+        {
+          organization_id: p.organizationId,
+          assigned_counselor_id: empId,
+          is_archived: { $ne: true },
+        },
         { projection: { _id: 0, id: 1 } },
       )
       .toArray();
@@ -580,7 +584,11 @@ export async function listScopedDocuments(p: Principal, studentId?: string) {
       .toArray(),
     studentsCol
       .find(
-        { organization_id: p.organizationId, id: { $in: studentIds } },
+        {
+          organization_id: p.organizationId,
+          id: { $in: studentIds },
+          is_archived: { $ne: true },
+        },
         {
           projection: {
             _id: 0,
@@ -596,6 +604,10 @@ export async function listScopedDocuments(p: Principal, studentId?: string) {
   ]);
 
   const stuById = new Map(stuRows.map((s) => [s.id, s]));
+  // Exclude documents belonging to deleted or archived students
+  const visibleRows = rows.filter((r) => stuById.has(r.student_id));
+  if (visibleRows.length === 0) return [];
+
   const verByDoc = new Map<string, typeof verRows[number]>();
   for (const v of verRows) {
     const prev = verByDoc.get(v.document_id);
@@ -604,9 +616,9 @@ export async function listScopedDocuments(p: Principal, studentId?: string) {
     }
   }
 
-  return rows.map((r) => {
+  return visibleRows.map((r) => {
     const ver = verByDoc.get(r.id);
-    const st = stuById.get(r.student_id);
+    const st = stuById.get(r.student_id)!;
     const meta = (st?.extra_metadata ?? {}) as Record<string, unknown>;
     const studentName = st
       ? [st.first_name, st.last_name === "-" ? "" : st.last_name]
