@@ -57,7 +57,38 @@ export function clearAuthCookies(res: Response) {
   res.clearCookie("aa_csrf_token", { path: "/" });
 }
 
+// Short-lived in-memory access cache (sessions & user active/locked status are ALWAYS checked
+// fresh in MongoDB on every request; this cache is also invalidated immediately on any role,
+// permission, status, or employee deletion mutation).
+const PERM_CATALOG_TTL_MS = 5 * 60_000;
+const USER_ACCESS_TTL_MS = 15_000;
+let permCatalogCache: { expiresAt: number; map: Map<string, string> } | null = null;
+const userAccessCache = new Map<
+  string,
+  { expiresAt: number; value: { roles: string[]; permissions: string[]; employeeId: string | null } }
+>();
+
+export function invalidateUserAccessCache(userId?: string): void {
+  if (userId) {
+    userAccessCache.delete(userId);
+  } else {
+    userAccessCache.clear();
+  }
+}
+
 export async function loadUserAccess(userId: string, isSuperAdmin: boolean) {
+  const nowMs = Date.now();
+  const cached = userAccessCache.get(userId);
+  if (cached && cached.expiresAt > nowMs) {
+    if (isSuperAdmin && !cached.value.roles.includes("super_admin")) {
+      return {
+        ...cached.value,
+        roles: [...cached.value.roles, "super_admin"].sort(),
+      };
+    }
+    return cached.value;
+  }
+
   const [userRolesCol, rolesCol, rolePermsCol, permsCol, employeesCol] = await Promise.all([
     getCollection<{ user_id: string; role_id: string }>(COLLECTIONS.userRoles),
     getCollection<{ id: string; name: string }>(COLLECTIONS.roles),
@@ -67,33 +98,52 @@ export async function loadUserAccess(userId: string, isSuperAdmin: boolean) {
   ]);
 
   const [userRoleRows, emp] = await Promise.all([
-    userRolesCol.find({ user_id: userId }).toArray(),
+    userRolesCol.find({ user_id: userId }, { projection: { _id: 0, role_id: 1 } }).toArray(),
     employeesCol.findOne({ user_id: userId, is_active: true }, { projection: { _id: 0, id: 1 } }),
   ]);
   const roleIds = userRoleRows.map((ur) => ur.role_id);
 
-  const [roleRows, rolePermRows] = await Promise.all([
-    roleIds.length > 0 ? rolesCol.find({ id: { $in: roleIds } }).toArray() : Promise.resolve([]),
+  const needPermCatalog = !permCatalogCache || permCatalogCache.expiresAt <= nowMs;
+  const [roleRows, rolePermRows, freshPermRows] = await Promise.all([
     roleIds.length > 0
-      ? rolePermsCol.find({ role_id: { $in: roleIds } }).toArray()
+      ? rolesCol.find({ id: { $in: roleIds } }, { projection: { _id: 0, id: 1, name: 1 } }).toArray()
       : Promise.resolve([]),
+    roleIds.length > 0
+      ? rolePermsCol
+          .find({ role_id: { $in: roleIds } }, { projection: { _id: 0, permission_id: 1 } })
+          .toArray()
+      : Promise.resolve([]),
+    needPermCatalog
+      ? permsCol.find({}, { projection: { _id: 0, id: 1, code: 1 } }).toArray()
+      : Promise.resolve(null),
   ]);
+
+  if (freshPermRows) {
+    permCatalogCache = {
+      expiresAt: nowMs + PERM_CATALOG_TTL_MS,
+      map: new Map(freshPermRows.map((p) => [p.id, p.code])),
+    };
+  }
+  const permMap = permCatalogCache?.map ?? new Map<string, string>();
 
   const roles = roleRows.map((r) => r.name);
   if (isSuperAdmin && !roles.includes("super_admin")) {
     roles.push("super_admin");
   }
 
-  const permIds = [...new Set(rolePermRows.map((rp) => rp.permission_id))];
-  const permRows =
-    permIds.length > 0 ? await permsCol.find({ id: { $in: permIds } }).toArray() : [];
-  const permissions = [...new Set(permRows.map((p) => p.code))];
+  const permCodes = new Set<string>();
+  for (const rp of rolePermRows) {
+    const code = permMap.get(rp.permission_id);
+    if (code) permCodes.add(code);
+  }
 
-  return {
+  const value = {
     roles: roles.sort(),
-    permissions: permissions.sort(),
+    permissions: [...permCodes].sort(),
     employeeId: emp?.id ?? null,
   };
+  userAccessCache.set(userId, { expiresAt: nowMs + USER_ACCESS_TTL_MS, value });
+  return value;
 }
 
 async function recordLoginAttempt(input: {

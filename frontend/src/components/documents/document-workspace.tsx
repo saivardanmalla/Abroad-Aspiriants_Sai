@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, FilePlus2, Link2, RefreshCw, Upload } from "lucide-react";
+import { DOCUMENTS_QUERY_KEY } from "@/lib/query-client";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -36,28 +38,36 @@ export function DocumentWorkspace({
   const allDocuments = useAppStore((s) => s.documents);
   const portals = useAppStore((s) => s.portals);
   const seed = useAppStore((s) => s.seedStudentDocuments);
-  const [remoteRows, setRemoteRows] = useState<BackendDocumentRow[]>([]);
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const qc = useQueryClient();
+  const targetId = student.backendId || student.id;
+
+  const {
+    data: remoteRows = [],
+    isFetching: syncing,
+    error: syncErrObj,
+    refetch,
+  } = useQuery<BackendDocumentRow[]>({
+    queryKey: ["documents", "student", targetId],
+    queryFn: async () => {
+      if (!targetId) return [];
+      const rows = await fetchBackendDocuments(targetId);
+      return Array.isArray(rows) ? rows : [];
+    },
+    enabled: Boolean(targetId),
+    staleTime: 60_000,
+  });
+
+  const syncError = syncErrObj
+    ? syncErrObj instanceof Error
+      ? syncErrObj.message
+      : "Failed to load uploaded documents."
+    : null;
 
   const loadRemoteDocs = useCallback(async () => {
-    const targetId = student.backendId || student.id;
-    if (!targetId) return;
-    setSyncing(true);
-    setSyncError(null);
-    try {
-      const rows = await fetchBackendDocuments(targetId);
-      setRemoteRows(Array.isArray(rows) ? rows : []);
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : "Failed to load uploaded documents.");
-    } finally {
-      setSyncing(false);
-    }
-  }, [student.backendId, student.id]);
-
-  useEffect(() => {
-    void loadRemoteDocs();
-  }, [loadRemoteDocs]);
+    await qc.invalidateQueries({ queryKey: ["documents", "student", targetId] });
+    await qc.invalidateQueries({ queryKey: DOCUMENTS_QUERY_KEY });
+    await refetch();
+  }, [qc, targetId, refetch]);
 
   const localDocuments = useMemo(
     () => allDocuments.filter((d) => d.studentId === student.id),

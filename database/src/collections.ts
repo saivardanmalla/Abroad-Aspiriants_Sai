@@ -108,6 +108,10 @@ export async function ensureIndexes(db: Db): Promise<void> {
     db
       .collection(COLLECTIONS.students)
       .createIndex({ organization_id: 1, assigned_counselor_id: 1 }),
+    db
+      .collection(COLLECTIONS.students)
+      .createIndex({ organization_id: 1, is_archived: 1, updated_at: -1 }),
+    db.collection(COLLECTIONS.students).createIndex({ organization_id: 1, application_id: 1 }),
     db.collection(COLLECTIONS.students).createIndex({ organization_id: 1, intake_status: 1 }),
     db
       .collection(COLLECTIONS.studentAssignments)
@@ -145,8 +149,14 @@ export async function ensureIndexes(db: Db): Promise<void> {
     db.collection(COLLECTIONS.documents).createIndex({ id: 1 }, { unique: true }),
     db.collection(COLLECTIONS.documents).createIndex({ organization_id: 1, student_id: 1 }),
     db
+      .collection(COLLECTIONS.documents)
+      .createIndex({ organization_id: 1, is_archived: 1, updated_at: -1 }),
+    db
       .collection(COLLECTIONS.documentVersions)
       .createIndex({ document_id: 1, version_number: 1 }, { unique: true }),
+    db
+      .collection(COLLECTIONS.documentVersions)
+      .createIndex({ organization_id: 1, document_id: 1, version_number: -1 }),
     db.collection(COLLECTIONS.documentVerifications).createIndex({ document_id: 1 }),
     db.collection(COLLECTIONS.documentUploadTokens).createIndex({ id: 1 }, { unique: true }),
     db
@@ -160,10 +170,12 @@ export async function ensureIndexes(db: Db): Promise<void> {
     // Payments, invoices, webhooks, idempotency
     db.collection(COLLECTIONS.payments).createIndex({ id: 1 }, { unique: true }),
     db.collection(COLLECTIONS.payments).createIndex({ organization_id: 1, student_id: 1 }),
+    db.collection(COLLECTIONS.payments).createIndex({ organization_id: 1, updated_at: -1 }),
     db
       .collection(COLLECTIONS.payments)
       .createIndex({ razorpay_order_id: 1 }, { unique: true, sparse: true }),
     db.collection(COLLECTIONS.paymentAuditHistory).createIndex({ payment_id: 1, created_at: -1 }),
+    db.collection(COLLECTIONS.paymentAuditHistory).createIndex({ organization_id: 1, created_at: -1 }),
     db.collection(COLLECTIONS.invoices).createIndex({ id: 1 }, { unique: true }),
     db
       .collection(COLLECTIONS.invoices)

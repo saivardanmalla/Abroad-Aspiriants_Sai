@@ -5,7 +5,7 @@ import type { Principal } from "../types/auth.js";
 import { hashPassword } from "../utils/crypto.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../utils/errors.js";
 import { recordAuditEvent } from "./audit.service.js";
-import { revokeAllUserSessions } from "./auth.service.js";
+import { invalidateUserAccessCache, revokeAllUserSessions } from "./auth.service.js";
 
 const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSIONS);
 
@@ -314,6 +314,8 @@ export async function updateEmployeePermissions(
     }
   }
 
+  invalidateUserAccessCache(emp.user_id);
+
   await recordAuditEvent({
     organizationId: p.organizationId,
     actorId: p.userId,
@@ -375,6 +377,8 @@ export async function setEmployeeActiveStatus(
     },
   );
 
+  invalidateUserAccessCache(emp.user_id);
+
   if (!active) {
     await revokeAllUserSessions(emp.user_id, "account_deactivated");
   }
@@ -431,6 +435,7 @@ export async function deleteEmployee(
   }
 
   // Revoke all active sessions so deleted employee loses access immediately
+  invalidateUserAccessCache(emp.user_id);
   await revokeAllUserSessions(emp.user_id, "account_deleted");
 
   // Preserve students & historical payment attribution; only unassign counselor pointer

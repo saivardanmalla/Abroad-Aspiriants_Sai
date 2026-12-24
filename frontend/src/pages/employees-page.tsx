@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, ApiError } from "@/lib/api-client";
+import { EMPLOYEES_QUERY_KEY } from "@/lib/query-client";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, Trash2 } from "lucide-react";
@@ -52,68 +54,67 @@ export function EmployeesPage() {
   const [pendingDelete, setPendingDelete] = useState<User | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const qc = useQueryClient();
+  const { data: serverEmployees } = useQuery<
+    Array<{
+      id: string;
+      email?: string;
+      full_name?: string;
+      name?: string;
+      phone?: string | null;
+      department?: string | null;
+      designation?: string | null;
+      role?: string;
+      roles?: string[];
+      is_active?: boolean;
+      permissions?: string[];
+      created_at?: string;
+      updated_at?: string;
+    }>
+  >({
+    queryKey: EMPLOYEES_QUERY_KEY,
+    queryFn: () => apiRequest("/employees"),
+    staleTime: 60_000,
+  });
+
   useEffect(() => {
-    let cancelled = false;
-    void apiRequest<
-      Array<{
-        id: string;
-        email?: string;
-        full_name?: string;
-        name?: string;
-        phone?: string | null;
-        department?: string | null;
-        designation?: string | null;
-        role?: string;
-        roles?: string[];
-        is_active?: boolean;
-        permissions?: string[];
-        created_at?: string;
-        updated_at?: string;
-      }>
-    >("/employees")
-      .then((rows) => {
-        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
-        const permMap: Record<string, string[]> = {};
-        const mapped: User[] = rows.map((row) => {
-          const isAdmin =
-            row.role === "admin" ||
-            row.role === "super_admin" ||
-            (Array.isArray(row.roles) &&
-              (row.roles.includes("admin") || row.roles.includes("super_admin")));
-          const perms = Array.isArray(row.permissions) ? row.permissions : [];
-          permMap[row.id] = perms;
-          return {
-            id: row.id,
-            name: row.full_name || row.name || row.email || "Employee",
-            email: (row.email || "").toLowerCase(),
-            phone: row.phone || "",
-            role: isAdmin ? "admin" : "employee",
-            title: row.designation || (isAdmin ? "Administrator" : "Counselor"),
-            department: row.department || "Operations",
-            status: row.is_active === false ? "Inactive" : "Active",
-            lastActive: row.updated_at || new Date().toISOString(),
-            joinedAt: row.created_at || new Date().toISOString(),
-            avatarHue: 210,
-            canViewPayments:
-              isAdmin || perms.includes("payments.read") || perms.includes("payments:read"),
-          };
-        });
-        setPermsByEmployeeId(permMap);
-        useAppStore.setState((prev) => {
-          const byEmail = new Map(prev.employees.map((e) => [e.email.toLowerCase(), e]));
-          for (const emp of mapped) {
-            if (!emp.email) continue;
-            const existing = byEmail.get(emp.email);
-            byEmail.set(emp.email, existing ? { ...existing, ...emp } : emp);
-          }
-          return { employees: [...byEmail.values()] };
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (!Array.isArray(serverEmployees) || serverEmployees.length === 0) return;
+    const permMap: Record<string, string[]> = {};
+    const mapped: User[] = serverEmployees.map((row) => {
+      const isAdmin =
+        row.role === "admin" ||
+        row.role === "super_admin" ||
+        (Array.isArray(row.roles) &&
+          (row.roles.includes("admin") || row.roles.includes("super_admin")));
+      const perms = Array.isArray(row.permissions) ? row.permissions : [];
+      permMap[row.id] = perms;
+      return {
+        id: row.id,
+        name: row.full_name || row.name || row.email || "Employee",
+        email: (row.email || "").toLowerCase(),
+        phone: row.phone || "",
+        role: isAdmin ? "admin" : "employee",
+        title: row.designation || (isAdmin ? "Administrator" : "Counselor"),
+        department: row.department || "Operations",
+        status: row.is_active === false ? "Inactive" : "Active",
+        lastActive: row.updated_at || new Date().toISOString(),
+        joinedAt: row.created_at || new Date().toISOString(),
+        avatarHue: 210,
+        canViewPayments:
+          isAdmin || perms.includes("payments.read") || perms.includes("payments:read"),
+      };
+    });
+    setPermsByEmployeeId(permMap);
+    useAppStore.setState((prev) => {
+      const byEmail = new Map(prev.employees.map((e) => [e.email.toLowerCase(), e]));
+      for (const emp of mapped) {
+        if (!emp.email) continue;
+        const existing = byEmail.get(emp.email);
+        byEmail.set(emp.email, existing ? { ...existing, ...emp } : emp);
+      }
+      return { employees: [...byEmail.values()] };
+    });
+  }, [serverEmployees]);
 
   const staff = employees.filter((e) => e.role === "employee");
   const stats = {
@@ -247,6 +248,7 @@ export function EmployeesPage() {
         delete next[pendingDelete.id];
         return next;
       });
+      void qc.invalidateQueries({ queryKey: EMPLOYEES_QUERY_KEY });
       toast.success(`Deleted ${pendingDelete.name}`);
       setPendingDelete(null);
     } catch (err: unknown) {
@@ -302,6 +304,7 @@ export function EmployeesPage() {
           phone: form.phone.trim() || undefined,
         }),
       });
+      void qc.invalidateQueries({ queryKey: EMPLOYEES_QUERY_KEY });
     } catch (err: unknown) {
       setError(
         err instanceof ApiError ? err.detail : "Failed to create employee account in database.",
@@ -415,6 +418,7 @@ export function EmployeesPage() {
                           body: JSON.stringify({ permissions: nextPerms }),
                         });
                         setPermsByEmployeeId((prev) => ({ ...prev, [employee.id]: nextPerms }));
+                        void qc.invalidateQueries({ queryKey: EMPLOYEES_QUERY_KEY });
                         toast.success(
                           allowed
                             ? `${employee.name} can now open Payments`

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
+import { DOCUMENTS_QUERY_KEY } from "@/lib/query-client";
 import { AlertCircle, Download, Eye, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { DataTable } from "@/components/data-table";
@@ -44,10 +46,29 @@ export function DocumentsPage() {
   const remove = useAppStore((s) => s.deleteDocuments);
   const { base, role } = useWorkspace();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
-  const [remoteRows, setRemoteRows] = useState<BackendDocumentRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data: remoteRows = [],
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery<BackendDocumentRow[]>({
+    queryKey: DOCUMENTS_QUERY_KEY,
+    queryFn: async () => {
+      const rows = await fetchBackendDocuments();
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 60_000,
+  });
+
+  const loading = isLoading || isFetching;
+  const error = queryError
+    ? queryError instanceof Error
+      ? queryError.message
+      : "Failed to load documents from database."
+    : null;
   const [previewDoc, setPreviewDoc] = useState<StudentDocument | null>(null);
 
   const [q, setQ] = useState("");
@@ -61,21 +82,9 @@ export function DocumentsPage() {
   const [pendingDelete, setPendingDelete] = useState<string[] | null>(null);
 
   const loadRemoteDocs = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const rows = await fetchBackendDocuments();
-      setRemoteRows(Array.isArray(rows) ? rows : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load documents from database.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadRemoteDocs();
-  }, [loadRemoteDocs]);
+    await qc.invalidateQueries({ queryKey: DOCUMENTS_QUERY_KEY });
+    await refetch();
+  }, [qc, refetch]);
 
   const studentsByBackendId = useMemo(() => {
     const map = new Map<string, Student>();

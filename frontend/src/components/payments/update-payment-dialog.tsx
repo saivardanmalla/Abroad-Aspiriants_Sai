@@ -23,6 +23,7 @@ import { FormField } from "@/components/form-field";
 import { PaymentBadge } from "@/components/status-badge";
 import { useAppStore } from "@/lib/store";
 import { apiRequest, ApiError } from "@/lib/api-client";
+import { PAYMENTS_DASHBOARD_QUERY_KEY, queryClient } from "@/lib/query-client";
 import { formatINR, formatDate } from "@/lib/format";
 import {
   calculateRemainingAfterPayment,
@@ -189,6 +190,7 @@ export function UpdatePaymentDialog({
             notes: notes.trim() || undefined,
           }),
         });
+        void queryClient.invalidateQueries({ queryKey: PAYMENTS_DASHBOARD_QUERY_KEY });
       } catch (err: unknown) {
         const msg =
           err instanceof ApiError

@@ -9,6 +9,7 @@ export function getRouter() {
     rewrite: previewPathRewrite(),
     defaultErrorComponent: AppErrorComponent,
     defaultPreload: "intent",
+    defaultPreloadStaleTime: 30_000,
     scrollRestoration: true,
   });
 }

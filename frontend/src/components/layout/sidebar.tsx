@@ -34,10 +34,40 @@ import { useWorkspace } from "@/lib/workspace";
 import { useAppStore } from "@/lib/store";
 import { useCanViewPayments } from "@/lib/access";
 import { signOutWithBackend, usePermissions } from "@/lib/auth-rbac";
+import { apiRequest } from "@/lib/api-client";
+import { fetchBackendDocuments } from "@/lib/document-api";
+import {
+  DOCUMENTS_QUERY_KEY,
+  EMPLOYEES_QUERY_KEY,
+  PAYMENTS_DASHBOARD_QUERY_KEY,
+  queryClient,
+} from "@/lib/query-client";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 type Item = { to: string; label: string; icon: ComponentType<{ className?: string }> };
+
+function prefetchRouteData(to: string) {
+  if (to.endsWith("/payments")) {
+    void queryClient.prefetchQuery({
+      queryKey: PAYMENTS_DASHBOARD_QUERY_KEY,
+      queryFn: () => apiRequest("/payments/dashboard"),
+      staleTime: 45_000,
+    });
+  } else if (to.endsWith("/documents")) {
+    void queryClient.prefetchQuery({
+      queryKey: DOCUMENTS_QUERY_KEY,
+      queryFn: () => fetchBackendDocuments(),
+      staleTime: 60_000,
+    });
+  } else if (to.endsWith("/employees")) {
+    void queryClient.prefetchQuery({
+      queryKey: EMPLOYEES_QUERY_KEY,
+      queryFn: () => apiRequest("/employees"),
+      staleTime: 60_000,
+    });
+  }
+}
 
 function NavItem({
   item,
@@ -54,6 +84,8 @@ function NavItem({
     <Link
       to={item.to}
       onClick={onClick}
+      onMouseEnter={() => prefetchRouteData(item.to)}
+      onFocus={() => prefetchRouteData(item.to)}
       className={cn(
         "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors",
         collapsed && "justify-center px-0",

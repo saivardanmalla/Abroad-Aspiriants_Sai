@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
+import { PAYMENTS_DASHBOARD_QUERY_KEY } from "@/lib/query-client";
 import {
   Bar,
   BarChart,
@@ -156,10 +158,27 @@ export function PaymentsPage() {
   const students = useStudentMap();
   const { base, role } = useWorkspace();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
-  const [data, setData] = useState<PaymentDashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data = null,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery<PaymentDashboardData>({
+    queryKey: PAYMENTS_DASHBOARD_QUERY_KEY,
+    queryFn: () => apiRequest<PaymentDashboardData>("/payments/dashboard"),
+    staleTime: 45_000,
+  });
+
+  const loading = isLoading || isFetching;
+  const error = queryError
+    ? queryError instanceof ApiError
+      ? queryError.detail
+      : "Failed to load organization payment dashboard."
+    : null;
+
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [pendingDeleteTxn, setPendingDeleteTxn] = useState<DashboardTransaction | null>(null);
   const [deletingTxn, setDeletingTxn] = useState(false);
@@ -173,25 +192,9 @@ export function PaymentsPage() {
   const [txnSearch, setTxnSearch] = useState("");
 
   const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiRequest<PaymentDashboardData>("/payments/dashboard");
-      setData(res);
-    } catch (err: unknown) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Failed to load organization payment dashboard.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadDashboard();
-  }, [loadDashboard]);
+    await qc.invalidateQueries({ queryKey: PAYMENTS_DASHBOARD_QUERY_KEY });
+    await refetch();
+  }, [qc, refetch]);
 
   const filteredTransactions = useMemo(() => {
     const list = data?.transactions ?? [];
