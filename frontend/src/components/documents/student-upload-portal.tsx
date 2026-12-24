@@ -62,7 +62,8 @@ export function StudentUploadPortal({ token }: { token: string }) {
   const [remoteFile, setRemoteFile] = useState<File | null>(null);
   const [remoteCategory, setRemoteCategory] = useState("Identity");
   const [remoteTitle, setRemoteTitle] = useState("Passport");
-  const [remoteUploading, setRemoteUploading] = useState(false);
+  const [uploadingItemName, setUploadingItemName] = useState<string | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -146,7 +147,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
     if (remoteState.status === "ready") {
       async function handleRemoteUpload() {
         if (!remoteFile) return;
-        setRemoteUploading(true);
+        setUploadingItemName(remoteTitle || remoteFile.name);
         try {
           const qs = new URLSearchParams({
             file_name: remoteFile.name,
@@ -189,7 +190,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
           const msg = err instanceof ApiError ? err.detail : "Network error while uploading document";
           toast.error(msg);
         } finally {
-          setRemoteUploading(false);
+          setUploadingItemName(null);
         }
       }
 
@@ -204,7 +205,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
           const pct = totalCount ? Math.round((uploadedCount / totalCount) * 100) : 0;
 
           async function uploadChecklistItem(item: { name: string; category: string }, file: File) {
-            setRemoteUploading(true);
+            setUploadingItemName(item.name);
             try {
               const qs = new URLSearchParams({
                 file_name: file.name,
@@ -225,6 +226,8 @@ export function StudentUploadPortal({ token }: { token: string }) {
                 false,
               );
               toast.success(`${item.name} uploaded securely`);
+              const objectUrl = URL.createObjectURL(file);
+              setPreviewUrls((prev) => ({ ...prev, [item.name]: objectUrl }));
               setRemoteState((prev) =>
                 prev.status === "ready"
                   ? {
@@ -247,7 +250,7 @@ export function StudentUploadPortal({ token }: { token: string }) {
                 err instanceof ApiError ? err.detail : "Network error while uploading document";
               toast.error(msg);
             } finally {
-              setRemoteUploading(false);
+              setUploadingItemName(null);
             }
           }
 
@@ -325,21 +328,38 @@ export function StudentUploadPortal({ token }: { token: string }) {
                           {matched ? `✓ ${matched.status || "Submitted"}` : "! Pending"}
                         </span>
                       </div>
-                      <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
-                        <Upload className="size-3.5" />
-                        {remoteUploading ? "Uploading..." : matched ? "Replace" : "Upload"}
-                        <input
-                          type="file"
-                          className="hidden"
-                          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                          disabled={remoteUploading}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) void uploadChecklistItem(item, f);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {previewUrls[item.name] && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => window.open(previewUrls[item.name], "_blank", "noopener,noreferrer")}
+                          >
+                            Preview
+                          </Button>
+                        )}
+                        <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
+                          <Upload className="size-3.5" />
+                          {uploadingItemName === item.name
+                            ? "Uploading..."
+                            : matched
+                              ? "Replace"
+                              : "Upload"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                            disabled={uploadingItemName !== null}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void uploadChecklistItem(item, f);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </Card>
                   );
                 })}

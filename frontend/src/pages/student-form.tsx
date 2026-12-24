@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { apiRequest } from "@/lib/api-client";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { PageHeader } from "@/components/page-header";
 import { FormField } from "@/components/form-field";
@@ -715,6 +716,65 @@ export function StudentFormPage({ studentId }: { studentId?: string }) {
     const created = persistStudent();
     setPortalStudent(created);
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    void apiRequest<
+      Array<{
+        id: string;
+        email?: string;
+        full_name?: string;
+        name?: string;
+        phone?: string | null;
+        department?: string | null;
+        designation?: string | null;
+        role?: string;
+        roles?: string[];
+        is_active?: boolean;
+        permissions?: string[];
+        created_at?: string;
+        updated_at?: string;
+      }>
+    >("/employees")
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+        useAppStore.setState((prev) => {
+          const byEmail = new Map(prev.employees.map((e) => [e.email.toLowerCase(), e]));
+          for (const row of rows) {
+            const email = (row.email || "").toLowerCase();
+            if (!email) continue;
+            const isAdmin =
+              row.role === "admin" ||
+              row.role === "super_admin" ||
+              (Array.isArray(row.roles) &&
+                (row.roles.includes("admin") || row.roles.includes("super_admin")));
+            const perms = Array.isArray(row.permissions) ? row.permissions : [];
+            const mapped = {
+              id: row.id,
+              name: row.full_name || row.name || email,
+              email,
+              phone: row.phone || "",
+              role: (isAdmin ? "admin" : "employee") as "admin" | "employee",
+              title: row.designation || (isAdmin ? "Administrator" : "Counselor"),
+              department: row.department || "Operations",
+              status: (row.is_active === false ? "Inactive" : "Active") as "Active" | "Inactive",
+              lastActive: row.updated_at || new Date().toISOString(),
+              joinedAt: row.created_at || new Date().toISOString(),
+              avatarHue: 210,
+              canViewPayments:
+                isAdmin || perms.includes("payments.read") || perms.includes("payments:read"),
+            };
+            const existing = byEmail.get(email);
+            byEmail.set(email, existing ? { ...existing, ...mapped } : mapped);
+          }
+          return { employees: [...byEmail.values()] };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const counselors = useMemo(
     () => employees.filter((e) => e.role === "employee" && e.status === "Active"),
