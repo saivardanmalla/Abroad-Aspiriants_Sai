@@ -313,12 +313,28 @@ export function EmployeesPage() {
                   disabled={currentUser?.role !== "admin"}
                   onCheckedChange={(allowed) => {
                     if (currentUser?.role !== "admin") return;
-                    updateEmployee(employee.id, { canViewPayments: allowed });
-                    toast.success(
-                      allowed
-                        ? `${employee.name} can now open Payments`
-                        : `${employee.name} can no longer open Payments`,
-                    );
+                    void (async () => {
+                      try {
+                        await apiRequest(`/employees/${encodeURIComponent(employee.id)}/permissions`, {
+                          method: "PUT",
+                          body: JSON.stringify({
+                            permissions: allowed ? ["payments.read"] : [],
+                          }),
+                        });
+                        updateEmployee(employee.id, { canViewPayments: allowed });
+                        toast.success(
+                          allowed
+                            ? `${employee.name} can now open Payments`
+                            : `${employee.name} can no longer open Payments`,
+                        );
+                      } catch (err: unknown) {
+                        toast.error(
+                          err instanceof ApiError
+                            ? err.detail
+                            : "Failed to update payment access in database.",
+                        );
+                      }
+                    })();
                   }}
                   aria-label={`Payments access for ${employee.name}`}
                 />
